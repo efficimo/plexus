@@ -1,0 +1,12 @@
+services:
+  lobby:
+    build:
+      context: ./local-lobby
+    ports:
+      - "3000:3000"
+    environment:
+      PORT: "3000"
+    develop:
+      watch:
+        - action: rebuild
+          path: ./local-lobby/src

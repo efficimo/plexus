@@ -1,0 +1,36 @@
+name: Publish
+
+on:
+  push:
+    tags:
+      - "plexus@*"
+      - "constellation@*"
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+          cache: npm
+
+      - run: npm ci
+
+      - name: Copy LICENSE into the packages
+        run: cp LICENSE packages/plexus/LICENSE && cp LICENSE packages/constellation/LICENSE
+
+      - name: Publish @efficimo/plexus
+        if: startsWith(github.ref_name, 'plexus@')
+        run: npm publish -w packages/plexus
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+
+      - name: Publish @efficimo/constellation
+        if: startsWith(github.ref_name, 'constellation@')
+        run: npm run build -w packages/plexus && npm publish -w packages/constellation
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
