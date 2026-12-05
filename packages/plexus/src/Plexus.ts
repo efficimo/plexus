@@ -17,11 +17,13 @@ import {
   UserVerifier,
 } from "./identity/user.js";
 import {
+  attestHop,
+  Fingerprints,
   isEnvelopeShape,
   SeenMessages,
-  SenderKeys,
   signEnvelope,
   verifyEnvelope,
+  verifyHops,
 } from "./messaging/envelope.js";
 import { PendingQueue } from "./messaging/PendingQueue.js";
 import type { ReadonlyObservable, ReadonlyObservableValue } from "./observable.js";
@@ -38,6 +40,7 @@ import { WebRtcTransport } from "./transport/WebRtcTransport.js";
 import type {
   Capacity,
   DropReason,
+  MessageRoute,
   NodeEntry,
   PeerCandidate,
   PlexusConfig,
@@ -119,16 +122,21 @@ export class Plexus {
   readonly onPeerConnected: ReadonlyObservable<{ nodeId: string; userId: string }>;
   /** Un pair direct a été perdu, ou une tentative de connexion a échoué (`reason`). */
   readonly onPeerLost: ReadonlyObservable<{ nodeId: string; reason: string }>;
-  /** `user` : utilisateur vérifié de l'émetteur, s'il est connu (jamais lu dans le message). */
+  /**
+   * `user` : utilisateur vérifié de l'émetteur, s'il est connu (jamais lu dans le message).
+   * `route` : relais traversés (vérifiés), nœuds à éviter demandés par l'émetteur et ceux traversés.
+   */
   readonly onMessageReceived: ReadonlyObservable<{
     stamps: Stamps;
     body: unknown;
     user?: UserSummary;
+    route: MessageRoute;
   }>;
   readonly onRequest: ReadonlyObservable<{
     stamps: Stamps;
     body: unknown;
     user?: UserSummary;
+    route: MessageRoute;
     reply(body: unknown): void;
     fail(payload: unknown): void;
   }>;
@@ -137,7 +145,13 @@ export class Plexus {
     stamps: Stamps;
     body: unknown;
     latency: number;
+    route: MessageRoute;
   }>;
+  /**
+   * Un message arrivé à destination est passé par un nœud que son émetteur demandait d'éviter
+   * (`crossed`). Il est livré quand même : à l'application d'en tirer les conséquences.
+   */
+  readonly onRouteViolation: ReadonlyObservable<{ envelope: PlexusEnvelope; route: MessageRoute }>;
   /** Message abandonné par ce nœud, émis par lui ou relayé (`reason`). */
   readonly onMessageDropped: ReadonlyObservable<{ envelope: PlexusEnvelope; reason: DropReason }>;
   /** Erreur interne non fatale (lobby injoignable, message rejeté…). */
@@ -161,7 +175,7 @@ export class Plexus {
   private currentUser: PlexusUser;
   private readonly pending = new PendingQueue();
   private readonly seen = new SeenMessages();
-  private readonly senderKeys = new SenderKeys();
+  private readonly fingerprints = new Fingerprints();
   /** Routes modifiées ou perdues depuis le dernier envoi incrémental aux voisins. */
   private readonly dirtyRoutes = new Set<string>();
   private readonly lostRoutes = new Set<string>();
@@ -179,11 +193,13 @@ export class Plexus {
     stamps: Stamps;
     body: unknown;
     user?: UserSummary;
+    route: MessageRoute;
   }>();
   private readonly request$ = new Observable<{
     stamps: Stamps;
     body: unknown;
     user?: UserSummary;
+    route: MessageRoute;
     reply(body: unknown): void;
     fail(payload: unknown): void;
   }>();
@@ -192,6 +208,11 @@ export class Plexus {
     stamps: Stamps;
     body: unknown;
     latency: number;
+    route: MessageRoute;
+  }>();
+  private readonly routeViolation$ = new Observable<{
+    envelope: PlexusEnvelope;
+    route: MessageRoute;
   }>();
   private readonly messageDropped$ = new Observable<{
     envelope: PlexusEnvelope;
@@ -240,6 +261,7 @@ export class Plexus {
     this.onRequest = this.request$;
     this.onResponse = this.response$;
     this.onMessageDropped = this.messageDropped$;
+    this.onRouteViolation = this.routeViolation$;
     this.onError = this.error$;
 
     this.scheduler = new Scheduler((task, error) => this.error$.next({ context: task, error }))
@@ -326,21 +348,34 @@ export class Plexus {
   /**
    * Envoie un message à un nœud, directement ou par relais. Se résout quand le message a quitté
    * le nœud ; sans route au bout de `pendingTtlMs`, se rejette en `PlexusNoRouteError`.
+   * `avoid` : nœuds à ne pas traverser (32 au plus), signés avec le message et vérifiés à l'arrivée.
    */
-  async send(options: { to: string; type: string; body?: unknown }): Promise<void> {
+  async send(options: {
+    to: string;
+    type: string;
+    body?: unknown;
+    avoid?: string[];
+  }): Promise<void> {
     this.assertJoined();
-    await this.dispatch(await this.sign({ to: options.to, type: options.type }, options.body));
+    await this.dispatch(
+      await this.sign({ to: options.to, type: options.type }, options.body, options.avoid),
+    );
   }
 
   /**
    * Diffuse un message à tout le maillage : chaque nœud le relaie à ses voisins, une seule
    * livraison par nœud. Retourne le nombre de pairs directs atteints.
    */
-  async broadcast(options: { type: string; body?: unknown }): Promise<number> {
+  async broadcast(options: { type: string; body?: unknown; avoid?: string[] }): Promise<number> {
     this.assertJoined();
-    const envelope = await this.sign({ to: BROADCAST, type: options.type }, options.body);
+    const envelope = await this.sign(
+      { to: BROADCAST, type: options.type },
+      options.body,
+      options.avoid,
+    );
     let reached = 0;
     for (const nodeId of [...this.peers.keys()]) {
+      if (envelope.avoid?.includes(nodeId)) continue;
       try {
         this.sendTo(nodeId, envelope);
         reached++;
@@ -351,12 +386,16 @@ export class Plexus {
     return reached;
   }
 
-  /** Envoie une requête et attend la réponse du nœud (`onRequest` côté distant). */
+  /**
+   * Envoie une requête et attend la réponse du nœud (`onRequest` côté distant). La réponse
+   * reprend la liste `avoid` de la requête.
+   */
   async request<T = unknown>(options: {
     to: string;
     type: string;
     body?: unknown;
     timeout?: number;
+    avoid?: string[];
   }): Promise<T> {
     this.assertJoined();
     const requestId = crypto.randomUUID();
@@ -364,6 +403,7 @@ export class Plexus {
     const envelope = await this.sign(
       { to: options.to, type: options.type, requestId },
       options.body,
+      options.avoid,
     );
     return new Promise<T>((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -885,12 +925,17 @@ export class Plexus {
 
   // --- Messages ---
 
-  private async sign(stamps: Omit<Stamps, "from">, body: unknown): Promise<PlexusEnvelope> {
+  private async sign(
+    stamps: Omit<Stamps, "from">,
+    body: unknown,
+    avoid?: string[],
+  ): Promise<PlexusEnvelope> {
     const envelope = await signEnvelope(
       this.identity,
       { from: this.nodeId, ...stamps },
       body,
       this.config.maxHops,
+      avoid,
     );
     // Nos propres messages, s'ils nous reviennent par un autre chemin, sont des doublons.
     this.seen.markIfNew(envelope.msgId);
@@ -969,31 +1014,32 @@ export class Plexus {
 
   /**
    * Contrôles dans l'ordre du moins coûteux au plus coûteux : doublon, boucle, sauts, fenêtre
-   * anti-rejeu, signature de l'émetteur d'origine. Le `msgId` n'est retenu qu'une fois la
-   * signature vérifiée, pour qu'une copie falsifiée ne bloque pas l'authentique.
+   * anti-rejeu, signature de l'émetteur d'origine, chaîne d'attestations des relais. Le `msgId`
+   * n'est retenu qu'une fois tout vérifié, pour qu'une copie falsifiée ne bloque pas l'authentique.
    */
   private async receiveEnvelope(from: string, envelope: PlexusEnvelope): Promise<void> {
     if (this.seen.has(envelope.msgId)) return;
-    if (envelope.hops.includes(this.nodeId)) return this.drop(envelope, "loop");
-    if (envelope.hops.length > this.hopLimit(envelope)) return this.drop(envelope, "maxHops");
+    const relays = envelope.hops.map((hop) => hop.nodeId);
+    if (envelope.stamps.from === this.nodeId || relays.includes(this.nodeId)) {
+      return this.drop(envelope, "loop");
+    }
+    if (envelope.hops.length + 1 > this.hopLimit(envelope)) return this.drop(envelope, "maxHops");
     if (Math.abs(Date.now() - envelope.emitAt) > this.config.replayWindowMs) {
       return this.reject(from, envelope, "expired");
     }
     // Clé déjà connue (pair direct, annonce de route) ou, à défaut, celle portée par l'enveloppe.
-    const key = this.publicKeyOf(envelope.stamps.from) ?? (await this.senderKeys.resolve(envelope));
+    const key =
+      this.publicKeyOf(envelope.stamps.from) ?? (await this.fingerprints.senderKey(envelope));
     if (!key) return this.reject(from, envelope, "unknownSender");
     if (!(await verifyEnvelope(envelope, key))) return this.reject(from, envelope, "badSignature");
+    const path = await verifyHops(envelope, from, this.fingerprints);
+    if (!path) return this.reject(from, envelope, "badRoute");
     if (!this.seen.markIfNew(envelope.msgId)) return;
 
     const { to } = envelope.stamps;
-    if (to === this.nodeId) {
-      this.deliver(envelope);
-    } else if (to === BROADCAST) {
-      this.deliver(envelope);
-      this.flood(from, envelope);
-    } else {
-      this.relay(envelope);
-    }
+    if (to === this.nodeId || to === BROADCAST) this.deliver(envelope, path);
+    if (to === BROADCAST) await this.flood(from, envelope);
+    else if (to !== this.nodeId) await this.relay(from, envelope);
   }
 
   /** Nombre maximal de liens traversés : celui de l'émetteur, plafonné par le nôtre. */
@@ -1001,25 +1047,40 @@ export class Plexus {
     return Math.min(envelope.maxHops, this.config.maxHops);
   }
 
-  private forwarded(envelope: PlexusEnvelope): PlexusEnvelope | undefined {
-    if (envelope.hops.length + 1 > this.hopLimit(envelope)) {
+  /** Ajoute l'attestation de ce nœud : « reçu de `from` ». */
+  private async forwarded(
+    from: string,
+    envelope: PlexusEnvelope,
+  ): Promise<PlexusEnvelope | undefined> {
+    // Lien suivant : envelope.hops.length + 2 liens traversés au total.
+    if (envelope.hops.length + 2 > this.hopLimit(envelope)) {
       this.drop(envelope, "maxHops");
       return undefined;
     }
-    return { ...envelope, hops: [...envelope.hops, this.nodeId] };
+    return attestHop(this.identity, envelope, from);
   }
 
-  private flood(from: string, envelope: PlexusEnvelope): void {
-    const next = this.forwarded(envelope);
+  /** Inonde les voisins, sauf la source, les nœuds déjà traversés et ceux à éviter. */
+  private async flood(from: string, envelope: PlexusEnvelope): Promise<void> {
+    const next = await this.forwarded(from, envelope);
     if (!next) return;
+    const skip = new Set([
+      from,
+      envelope.stamps.from,
+      ...envelope.hops.map((hop) => hop.nodeId),
+      ...(envelope.avoid ?? []),
+    ]);
     for (const nodeId of [...this.peers.keys()]) {
-      if (nodeId === from || envelope.hops.includes(nodeId)) continue;
-      this.relayTo(nodeId, next);
+      if (!skip.has(nodeId)) this.relayTo(nodeId, next);
     }
   }
 
-  private relay(envelope: PlexusEnvelope): void {
-    const next = this.forwarded(envelope);
+  /**
+   * Relaie vers le prochain saut de la table de routage. Le routage reste décidé saut par saut :
+   * si ce prochain saut est à éviter, le message part quand même et le destinataire le verra.
+   */
+  private async relay(from: string, envelope: PlexusEnvelope): Promise<void> {
+    const next = await this.forwarded(from, envelope);
     // Abandon déjà signalé par `onMessageDropped` en cas d'expiration en file.
     if (next) this.dispatch(next).catch(() => undefined);
   }
@@ -1046,20 +1107,28 @@ export class Plexus {
     });
   }
 
-  private deliver(envelope: PlexusEnvelope): void {
+  private deliver(envelope: PlexusEnvelope, path: string[]): void {
     const { stamps, body } = envelope;
+    const avoid = envelope.avoid ?? [];
+    const route: MessageRoute = { path, avoid, crossed: path.filter((id) => avoid.includes(id)) };
+    if (route.crossed.length > 0) this.routeViolation$.next({ envelope, route });
     const sender = this.userOf(stamps.from);
     const user = sender && summarize(sender);
     if (stamps.replyTo) {
-      this.handleResponse(stamps, body);
+      this.handleResponse(stamps, body, route);
     } else if (stamps.requestId) {
-      this.handleRequest(stamps, body, user);
+      this.handleRequest(stamps, body, user, route);
     } else {
-      this.messageReceived$.next({ stamps, body, user });
+      this.messageReceived$.next({ stamps, body, user, route });
     }
   }
 
-  private handleRequest(stamps: Stamps, body: unknown, user: UserSummary | undefined): void {
+  private handleRequest(
+    stamps: Stamps,
+    body: unknown,
+    user: UserSummary | undefined,
+    route: MessageRoute,
+  ): void {
     const requestId = stamps.requestId as string;
     let answered = false;
     const respond = (responseBody: unknown, error: boolean) => {
@@ -1068,6 +1137,7 @@ export class Plexus {
       this.sign(
         { to: stamps.from, type: stamps.type, replyTo: requestId, ...(error && { error }) },
         responseBody,
+        route.avoid,
       )
         .then((response) => this.dispatch(response))
         .catch((cause) => this.error$.next({ context: `reply to ${stamps.from}`, error: cause }));
@@ -1076,12 +1146,13 @@ export class Plexus {
       stamps,
       body,
       user,
+      route,
       reply: (responseBody) => respond(responseBody, false),
       fail: (payload) => respond(payload, true),
     });
   }
 
-  private handleResponse(stamps: Stamps, body: unknown): void {
+  private handleResponse(stamps: Stamps, body: unknown, route: MessageRoute): void {
     const requestId = stamps.replyTo as string;
     const pending = this.pendingRequests.get(requestId);
     // Seul le destinataire de la requête peut y répondre.
@@ -1093,7 +1164,13 @@ export class Plexus {
       return;
     }
     pending.resolve(body);
-    this.response$.next({ requestId, stamps, body, latency: Date.now() - pending.sentAt });
+    this.response$.next({
+      requestId,
+      stamps,
+      body,
+      latency: Date.now() - pending.sentAt,
+      route,
+    });
   }
 
   private assertJoined(): void {
