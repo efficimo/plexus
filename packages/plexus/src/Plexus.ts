@@ -1,12 +1,12 @@
 import type { Observable, ObservableValue } from "@efficimo/observable";
 import type {
-  PlexusConfig,
-  NodeEntry,
-  Stamps,
   DropReason,
-  PlexusEnvelope,
-  HookName,
   HookFn,
+  HookName,
+  NodeEntry,
+  PlexusConfig,
+  PlexusEnvelope,
+  Stamps,
 } from "./types.js";
 
 export class Plexus {

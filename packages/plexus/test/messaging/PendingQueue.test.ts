@@ -1,5 +1,5 @@
-import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { describe, it } from "node:test";
 import { PendingQueue } from "../../src/messaging/PendingQueue.js";
 import type { PlexusEnvelope } from "../../src/types.js";
 

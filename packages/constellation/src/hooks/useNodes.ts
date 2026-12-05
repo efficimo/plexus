@@ -1,5 +1,5 @@
-import { useState, useEffect } from "react";
-import type { Plexus, NodeEntry } from "@efficimo/plexus";
+import type { NodeEntry, Plexus } from "@efficimo/plexus";
+import { useEffect, useState } from "react";
 
 export function useNodes(plexus: Plexus): Record<string, NodeEntry> {
   const [nodes, setNodes] = useState<Record<string, NodeEntry>>({});

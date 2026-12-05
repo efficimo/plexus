@@ -1,13 +1,15 @@
-import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import type { BeaconEntry } from "../../src/beacon/BeaconProvider.js";
 import { MemoryBeacon } from "../../src/beacon/MemoryBeacon.js";
 
-const entry = {
+const entry: BeaconEntry = {
   nodeId: "a1b2c3d4",
   userId: "Architecte-Test",
   sdpOffer: "v=0\r\n",
   freeSlots: 5,
   publishedAt: Date.now(),
+  publicKey: {},
 };
 
 describe("MemoryBeacon", () => {

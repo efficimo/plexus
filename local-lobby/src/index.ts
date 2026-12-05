@@ -1,5 +1,5 @@
-import { createServer } from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { createServer } from "node:http";
 import { LobbyStore } from "./LobbyStore.js";
 
 const PORT = Number(process.env.PORT ?? 3000);

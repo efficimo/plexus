@@ -1,8 +1,7 @@
 name: Deploy Demo
 
+# Manuel uniquement : la démo n'a pas encore de lobby public (GistBeacon retiré).
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -33,10 +32,10 @@ jobs:
       - name: Build packages
         run: npm run build
 
-      - name: Build demo (mode gist)
+      - name: Build demo
         run: npm run build -w demo
         env:
-          VITE_PROVIDER: gist
+          VITE_LOBBY_URL: ${{ vars.LOBBY_URL }}
 
       - uses: actions/upload-pages-artifact@v3
         with:

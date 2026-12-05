@@ -1,5 +1,5 @@
-import { useState, useEffect } from "react";
 import type { Stamps } from "@efficimo/plexus";
+import { useEffect, useState } from "react";
 import type { MessageLogProps } from "./types.js";
 
 interface LogEntry {
@@ -12,11 +12,10 @@ interface LogEntry {
 export function MessageLog({ node, maxEntries = 50, className }: MessageLogProps) {
   const [log, setLog] = useState<LogEntry[]>([]);
 
-  const push = (entry: LogEntry) => {
-    setLog((prev) => [entry, ...prev].slice(0, maxEntries));
-  };
-
   useEffect(() => {
+    const push = (entry: LogEntry) => {
+      setLog((prev) => [entry, ...prev].slice(0, maxEntries));
+    };
     const s1 = node.onMessageReceived.subscribe(({ stamps }) =>
       push({ id: crypto.randomUUID(), type: "received", stamps, at: Date.now() }),
     );
@@ -52,7 +51,9 @@ export function MessageLog({ node, maxEntries = 50, className }: MessageLogProps
             <time>{new Date(entry.at).toLocaleTimeString()}</time>
             <span>{entry.type}</span>
             <span>{entry.stamps.type}</span>
-            <span>{entry.stamps.from.slice(0, 8)} → {entry.stamps.to.slice(0, 8)}</span>
+            <span>
+              {entry.stamps.from.slice(0, 8)} → {entry.stamps.to.slice(0, 8)}
+            </span>
           </li>
         ))}
       </ol>
