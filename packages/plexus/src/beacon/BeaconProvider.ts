@@ -1,3 +1,5 @@
+import type { PublicKeyJwk } from "../identity/PlexusIdentity.js";
+
 /** Présence d'un nœud dans le lobby : ce qu'il faut savoir pour lui proposer une connexion. */
 export interface PresenceEntry {
   nodeId: string;
@@ -11,6 +13,10 @@ export interface PresenceEntry {
   /** Connexions directes que le nœud peut encore accepter. */
   freeSlots: number;
   publishedAt: number;
+  /** Clé publique du nœud : `nodeId` doit en être l'empreinte. */
+  publicKey: PublicKeyJwk;
+  /** Signature des champs ci-dessus par la clé du nœud. */
+  signature: string;
 }
 
 /**
@@ -26,6 +32,13 @@ export interface SignalMessage {
   kind: "offer" | "answer" | "reject";
   sdp?: string;
   sentAt: number;
+  /** Clé publique de l'émetteur : `from` doit en être l'empreinte. */
+  publicKey: PublicKeyJwk;
+  /**
+   * Signature par l'émetteur. Elle couvre le SDP, donc l'empreinte DTLS du canal WebRTC : un lobby
+   * malveillant ne peut pas s'interposer entre deux nœuds.
+   */
+  signature: string;
 }
 
 /**

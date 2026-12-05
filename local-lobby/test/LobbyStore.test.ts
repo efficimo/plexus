@@ -8,6 +8,8 @@ const presence = (nodeId: string) => ({
   userId: nodeId,
   freeSlots: 4,
   publishedAt: 0,
+  publicKey: {},
+  signature: "s",
 });
 const signal = (to: string, sessionId: string): SignalMessage => ({
   from: "a",
@@ -18,6 +20,8 @@ const signal = (to: string, sessionId: string): SignalMessage => ({
   kind: "offer",
   sdp: "sdp",
   sentAt: 0,
+  publicKey: {},
+  signature: "s",
 });
 
 describe("LobbyStore", () => {

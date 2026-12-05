@@ -49,3 +49,11 @@ export class PlexusStateError extends Error {
     this.name = "PlexusStateError";
   }
 }
+
+/** Identité invalide, non exportable, sauvegarde illisible ou mauvaise phrase de passe. */
+export class PlexusIdentityError extends Error {
+  constructor(message: string, options?: { cause?: unknown }) {
+    super(message, options);
+    this.name = "PlexusIdentityError";
+  }
+}

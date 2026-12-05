@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
-import { after, describe, it } from "node:test";
+import { after, before, describe, it } from "node:test";
 import { RTCPeerConnection } from "node-datachannel/polyfill";
 import { MemoryBeacon } from "../../src/beacon/MemoryBeacon.js";
+import { PlexusIdentity } from "../../src/identity/PlexusIdentity.js";
 import { Plexus } from "../../src/Plexus.js";
 import { WebRtcTransport } from "../../src/transport/WebRtcTransport.js";
 import { connectedIds, waitFor } from "../helpers.js";
@@ -14,16 +15,22 @@ describe("WebRtcTransport (node-datachannel)", () => {
       RTCPeerConnection: RTCPeerConnection as unknown as typeof globalThis.RTCPeerConnection,
       iceGatheringTimeoutMs: 2_000,
     });
-  const create = (nodeId: string) =>
+  const create = async (userId: string) =>
     new Plexus({
-      identity: { nodeId, userId: nodeId },
+      identity: await PlexusIdentity.generate(),
+      userId,
       beacon,
       transport: transport(),
       discoveryIntervalMs: 50,
       signalPollIntervalMs: 20,
     });
-  const a = create("a");
-  const b = create("b");
+  let a: Plexus;
+  let b: Plexus;
+
+  before(async () => {
+    a = await create("a");
+    b = await create("b");
+  });
 
   after(async () => {
     await a.leave();
@@ -39,7 +46,7 @@ describe("WebRtcTransport (node-datachannel)", () => {
       timeoutMs: 15_000,
       label: "connexion WebRTC",
     });
-    await a.send({ to: "b", type: "HELLO", body: { text: "salut" } });
+    await a.send({ to: b.nodeId, type: "HELLO", body: { text: "salut" } });
     await waitFor(() => received.length === 1);
     assert.deepEqual(received, [{ text: "salut" }]);
   });
