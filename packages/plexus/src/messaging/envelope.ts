@@ -1,10 +1,14 @@
+import { PlexusIdentityError } from "../errors.js";
 import { canonicalBytes } from "../identity/encoding.js";
 import { PlexusIdentity, type PublicKeyJwk } from "../identity/PlexusIdentity.js";
-import type { PlexusEnvelope, Stamps } from "../types.js";
+import type { HopAttestation, PlexusEnvelope, Stamps } from "../types.js";
+
+/** Nombre maximal de nœuds dans la liste `avoid` d'un message. */
+export const MAX_AVOID = 32;
 
 /** Champs couverts par la signature de l'émetteur : tout sauf `hops` et `maxHops`, modifiés en route. */
 function signedBytes(
-  envelope: Omit<PlexusEnvelope, "signature" | "publicKey">,
+  envelope: Omit<PlexusEnvelope, "signature" | "publicKey" | "hops">,
 ): Uint8Array<ArrayBuffer> {
   const { stamps } = envelope;
   return canonicalBytes([
@@ -18,7 +22,12 @@ function signedBytes(
     stamps.error ? 1 : 0,
     envelope.emitAt,
     JSON.stringify(envelope.body ?? null),
+    JSON.stringify(envelope.avoid ?? []),
   ]);
+}
+
+function hopBytes(msgId: string, previousSignature: string, from: string, nodeId: string) {
+  return canonicalBytes(["plexus-hop", msgId, previousSignature, from, nodeId]);
 }
 
 export async function signEnvelope(
@@ -26,20 +35,42 @@ export async function signEnvelope(
   stamps: Stamps,
   body: unknown,
   maxHops: number,
+  avoid: string[] = [],
 ): Promise<PlexusEnvelope> {
+  const unique = [...new Set(avoid)];
+  if (unique.length > MAX_AVOID || unique.some((id) => typeof id !== "string")) {
+    throw new PlexusIdentityError(`avoid must list at most ${MAX_AVOID} nodeIds`);
+  }
   const unsigned = {
     msgId: crypto.randomUUID(),
     maxHops,
-    hops: [identity.nodeId],
     emitAt: Date.now(),
     stamps,
     body,
+    ...(unique.length > 0 && { avoid: unique }),
   };
   return {
     ...unsigned,
+    hops: [],
     publicKey: identity.publicKey,
     signature: await identity.sign(signedBytes(unsigned)),
   };
+}
+
+/** Le relais `identity` atteste avoir reçu le message de son pair direct `from`. */
+export async function attestHop(
+  identity: PlexusIdentity,
+  envelope: PlexusEnvelope,
+  from: string,
+): Promise<PlexusEnvelope> {
+  const previous = envelope.hops.at(-1)?.signature ?? envelope.signature;
+  const hop: HopAttestation = {
+    nodeId: identity.nodeId,
+    from,
+    publicKey: identity.publicKey,
+    signature: await identity.sign(hopBytes(envelope.msgId, previous, from, identity.nodeId)),
+  };
+  return { ...envelope, hops: [...envelope.hops, hop] };
 }
 
 export function verifyEnvelope(
@@ -57,6 +88,11 @@ export function isEnvelopeShape(value: unknown): value is PlexusEnvelope {
     typeof envelope.emitAt === "number" &&
     typeof envelope.maxHops === "number" &&
     Array.isArray(envelope.hops) &&
+    envelope.hops.every(isHopShape) &&
+    (envelope.avoid === undefined ||
+      (Array.isArray(envelope.avoid) &&
+        envelope.avoid.length <= MAX_AVOID &&
+        envelope.avoid.every((id) => typeof id === "string"))) &&
     typeof envelope.stamps?.from === "string" &&
     typeof envelope.stamps.to === "string" &&
     typeof envelope.stamps.type === "string" &&
@@ -65,29 +101,70 @@ export function isEnvelopeShape(value: unknown): value is PlexusEnvelope {
   );
 }
 
-/**
- * Résout la clé d'un émetteur à partir de celle que porte l'enveloppe : retenue seulement si le
- * `nodeId` en est l'empreinte. Mémoïse l'empreinte, calculée une fois par clé.
- */
-export class SenderKeys {
-  private readonly fingerprints = new Map<string, string>();
+function isHopShape(value: unknown): value is HopAttestation {
+  const hop = value as HopAttestation | null;
+  return (
+    typeof hop?.nodeId === "string" &&
+    typeof hop.from === "string" &&
+    typeof hop.signature === "string" &&
+    typeof hop.publicKey?.x === "string" &&
+    typeof hop.publicKey.y === "string"
+  );
+}
+
+/** Empreintes des clés déjà vues, calculées une fois par clé (cache borné). */
+export class Fingerprints {
+  private readonly cache = new Map<string, string>();
 
   constructor(private readonly maxEntries = 1_000) {}
 
-  async resolve(envelope: PlexusEnvelope): Promise<PublicKeyJwk | undefined> {
-    const key = envelope.publicKey;
+  /** `nodeId` est-il l'empreinte de `key` ? */
+  async matches(key: PublicKeyJwk, nodeId: string): Promise<boolean> {
     const cacheKey = `${key.x}|${key.y}`;
-    let nodeId = this.fingerprints.get(cacheKey);
-    if (nodeId === undefined) {
-      nodeId = (await PlexusIdentity.nodeIdOf(key).catch(() => null)) ?? "";
-      if (this.fingerprints.size >= this.maxEntries) {
-        const oldest = this.fingerprints.keys().next().value;
-        if (oldest !== undefined) this.fingerprints.delete(oldest);
+    let fingerprint = this.cache.get(cacheKey);
+    if (fingerprint === undefined) {
+      fingerprint = (await PlexusIdentity.nodeIdOf(key).catch(() => null)) ?? "";
+      if (this.cache.size >= this.maxEntries) {
+        const oldest = this.cache.keys().next().value;
+        if (oldest !== undefined) this.cache.delete(oldest);
       }
-      this.fingerprints.set(cacheKey, nodeId);
+      this.cache.set(cacheKey, fingerprint);
     }
-    return nodeId === envelope.stamps.from ? key : undefined;
+    return fingerprint === nodeId;
   }
+
+  /** Clé de l'émetteur portée par l'enveloppe, si `stamps.from` en est l'empreinte. */
+  async senderKey(envelope: PlexusEnvelope): Promise<PublicKeyJwk | undefined> {
+    return (await this.matches(envelope.publicKey, envelope.stamps.from))
+      ? envelope.publicKey
+      : undefined;
+  }
+}
+
+/**
+ * Vérifie la chaîne d'attestations : chaque relais déclare le pair dont il a reçu le message, qui
+ * doit être l'émetteur ou le relais précédent ; chaque signature couvre la précédente. Le dernier
+ * de la chaîne doit être `linkPeer`, le pair direct qui vient de remettre le message : il ne peut
+ * pas mentir sur son identité (lien authentifié), donc pas s'effacer.
+ * Retourne les relais traversés, ou `undefined` si la chaîne est invalide.
+ */
+export async function verifyHops(
+  envelope: PlexusEnvelope,
+  linkPeer: string,
+  fingerprints: Fingerprints,
+): Promise<string[] | undefined> {
+  let previousNode = envelope.stamps.from;
+  let previousSignature = envelope.signature;
+  for (const hop of envelope.hops) {
+    if (hop.from !== previousNode) return undefined;
+    if (!(await fingerprints.matches(hop.publicKey, hop.nodeId))) return undefined;
+    const bytes = hopBytes(envelope.msgId, previousSignature, hop.from, hop.nodeId);
+    if (!(await PlexusIdentity.verify(hop.publicKey, bytes, hop.signature))) return undefined;
+    previousNode = hop.nodeId;
+    previousSignature = hop.signature;
+  }
+  if (previousNode !== linkPeer) return undefined;
+  return envelope.hops.map((hop) => hop.nodeId);
 }
 
 /** Ensemble borné des `msgId` déjà traités, pour ignorer doublons et rejeux. */

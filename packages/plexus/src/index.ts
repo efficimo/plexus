@@ -24,6 +24,8 @@ export { WebRtcTransport } from "./transport/WebRtcTransport.js";
 export type {
   Capacity,
   DropReason,
+  HopAttestation,
+  MessageRoute,
   NodeEntry,
   PeerCandidate,
   PeerState,

@@ -7,7 +7,7 @@ function makeEnvelope(to: string): PlexusEnvelope {
   return {
     msgId: crypto.randomUUID(),
     maxHops: 16,
-    hops: ["nodeA"],
+    hops: [],
     emitAt: Date.now(),
     stamps: { from: "nodeA", to, type: "TEST" },
     body: {},

@@ -47,11 +47,20 @@ export interface PlexusEnvelope<T extends string = string> {
   msgId: string;
   /** Nombre maximal de sauts (liens traversés). Hors signature. */
   maxHops: number;
-  /** Nœuds traversés, émetteur en tête. Complété par chaque relais, hors signature. */
-  hops: string[];
+  /**
+   * Attestations des relais, dans l'ordre de passage (l'émetteur n'y figure pas). Chacune est
+   * signée par son relais et chaînée à la précédente : un relais ne peut pas s'effacer du chemin.
+   */
+  hops: HopAttestation[];
   emitAt: number;
   stamps: Stamps<T>;
   body: unknown;
+  /**
+   * Nœuds que l'émetteur veut éviter. Signée avec le message : un relais ne peut pas la retirer.
+   * Les relais honnêtes n'inondent pas ces nœuds ; le destinataire vérifie qu'ils n'ont pas été
+   * traversés. Visible de tous les nœuds du chemin.
+   */
+  avoid?: string[];
   /**
    * Clé publique de l'émetteur, dont `stamps.from` doit être l'empreinte : un nœud qui n'a pas
    * encore reçu l'annonce de route de l'émetteur peut quand même vérifier la signature.
@@ -59,6 +68,27 @@ export interface PlexusEnvelope<T extends string = string> {
   publicKey: PublicKeyJwk;
   /** Signature de l'émetteur d'origine (`stamps.from`) sur tout le reste. */
   signature: string;
+}
+
+/** « J'ai reçu ce message de `from` » : signé par le relais `nodeId`. */
+export interface HopAttestation {
+  nodeId: string;
+  /** Pair direct qui a remis le message au relais : l'émetteur ou le relais précédent. */
+  from: string;
+  /** Clé du relais, dont `nodeId` doit être l'empreinte. */
+  publicKey: PublicKeyJwk;
+  /** Signature sur le `msgId`, la signature précédente de la chaîne, `from` et `nodeId`. */
+  signature: string;
+}
+
+/** Chemin vérifié d'un message reçu. */
+export interface MessageRoute {
+  /** Relais traversés, dans l'ordre (vide si l'émetteur est un pair direct). */
+  path: string[];
+  /** Nœuds que l'émetteur demandait d'éviter. */
+  avoid: string[];
+  /** Nœuds de `avoid` que le message a pourtant traversés. */
+  crossed: string[];
 }
 
 export interface PlexusConfig {
@@ -110,7 +140,8 @@ export interface PlexusConfig {
  * - `expired` : horodatage hors de la fenêtre anti-rejeu ;
  * - `noRoute` : aucune route apparue avant la fin du délai d'attente ;
  * - `unknownSender` : la clé fournie n'est pas celle de l'émetteur déclaré ;
- * - `badSignature` : signature de l'émetteur invalide.
+ * - `badSignature` : signature de l'émetteur invalide ;
+ * - `badRoute` : chaîne d'attestations des relais invalide ou incohérente avec le lien direct.
  */
 export type DropReason =
   | "loop"
@@ -118,7 +149,8 @@ export type DropReason =
   | "expired"
   | "noRoute"
   | "unknownSender"
-  | "badSignature";
+  | "badSignature"
+  | "badRoute";
 
 /** Pair candidat soumis à `PlexusConfig.acceptPeer`. Sa clé a déjà été vérifiée. */
 export interface PeerCandidate {

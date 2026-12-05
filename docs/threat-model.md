@@ -56,6 +56,13 @@ données.
   perdue ne revient qu'avec une annonce plus récente de la destination.
 - **Boucles et inondation bornées.** Un message qui repasse par un nœud, ou qui dépasse `maxHops`
   sauts, est abandonné ; un broadcast n'est livré et relayé qu'une fois par nœud.
+- **Relais responsables.** Chaque relais signe son passage : « reçu de tel pair ». Les
+  attestations sont chaînées (chacune couvre la signature précédente) et la dernière doit
+  désigner le pair direct qui remet le message, dont l'identité est garantie par le lien. Un relais
+  ne peut donc pas s'effacer du chemin ; le destinataire reçoit le chemin vérifié.
+- **Nœuds à éviter.** L'émetteur peut lister, dans la partie signée du message, des nœuds à ne
+  pas traverser. Les relais honnêtes n'inondent pas un broadcast vers eux ; à l'arrivée, un
+  passage par l'un d'eux est signalé (`onRouteViolation`), le message étant tout de même livré.
 - **Contrôle d'accès `acceptPeer`.** L'application décide qui peut ouvrir un lien direct avec le
   nœud, dans les deux sens (initiation et offre reçue).
 - **Clés privées non extractibles.** Un script peut s'en servir mais pas les lire. Exception :
@@ -90,7 +97,17 @@ Défenses (la 3 est en place, les autres sont prévues) :
    existent.
 5. **Partage de réputation, plus tard et avec prudence.** Si les nœuds s'échangent des notes, un
    attaquant peut aussi dénigrer des nœuds honnêtes. Chaque note reçue doit donc être pondérée par
-   la confiance qu'on accorde à celui qui la rapporte.
+   la confiance qu'on accorde à celui qui la rapporte. Les listes `avoid`, signées et visibles des
+   relais, sont un premier signal de méfiance exploitable de cette façon.
+
+Limites des attestations de passage et de `avoid` :
+
+- Un relais ne peut pas s'effacer, mais il peut **effacer les relais qui le précèdent** en
+  déclarant avoir reçu le message directement de l'émetteur. Deux voisins de mèche peuvent aussi
+  se couvrir l'un l'autre.
+- Pas de routage par la source : un message unicast suit la table de routage, même si le prochain
+  saut est à éviter. L'évitement n'est pas garanti, seulement **vérifié** à l'arrivée.
+- La liste `avoid` révèle aux relais de qui l'émetteur se méfie.
 
 ### Sybil
 
@@ -185,6 +202,7 @@ ce navigateur.
 | Fait             | Routage         | Annonces signées par la destination, messages signés, `msgId` et horodatage      |
 | Fait             | Sybil           | Hook `acceptPeer` (liste blanche côté application)                               |
 | Fait             | Utilisateurs    | `userId` par clé, nœuds certifiés, profil signé                                  |
+| Fait             | Trou noir       | Passages des relais attestés, nœuds à éviter vérifiés à l'arrivée                |
 | Utilisateurs     | Révocation      | Liste de révocation signée ou certificats à durée limitée                        |
 | Fiabilité        | Trou noir       | ACK signés de bout en bout, réputation locale des voisins                        |
 | Fiabilité        | Rejeu (lobby)   | Signaux trop anciens rejetés                                                     |

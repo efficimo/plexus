@@ -95,6 +95,7 @@ one reaches the opposite node through a relay (`relayé`, `via …`).
 | `send` / `broadcast` / `request`, directly or through relays                               | ✅         |
 | Multi-hop routing (distance-vector, route adverts signed by the destination)               | ✅         |
 | Messages signed by their sender, replay protection, `acceptPeer` access control            | ✅         |
+| Relays sign their passage; signed list of nodes to avoid, checked on arrival               | ✅         |
 | Signed end-to-end acknowledgements, neighbour reputation (black-hole defence)              | ⏳ planned |
 | One gateway per browser (tab election)                                                     | ⏳ planned |
 | Cryptographic identity (`nodeId` = public key fingerprint), signed presence and signalling | ✅         |
@@ -193,6 +194,29 @@ const node = new Plexus({
   acceptPeer: ({ userId }) => team.has(userId),
 });
 ```
+
+#### Nodes to avoid, accountable relays
+
+Every relay signs its passage: "I received this message from that peer". Attestations are chained,
+and the last one must name the direct peer that hands the message over, so a relay cannot hide
+from the path. The receiver gets the verified path, and the sender can list nodes it does not want
+its message to cross:
+
+```typescript
+await node.send({ to, type: "SECRET", body, avoid: [suspiciousNodeId] }); // also request / broadcast
+
+node.onMessageReceived.subscribe(({ route }) => {
+  route.path; // relays crossed, in order (verified)
+  route.avoid; // nodes the sender wanted to avoid (signed: relays cannot remove the list)
+  route.crossed; // the ones crossed anyway
+});
+node.onRouteViolation.subscribe(({ envelope, route }) => console.warn(route.crossed));
+```
+
+Routing stays hop by hop (no source routing): honest relays do not flood a broadcast to an
+avoided node, but a unicast follows the routing table. A crossed node is reported, not blocked;
+the message is still delivered. Replies reuse the request's `avoid` list. The list is readable by
+every node on the path, which tells them whom the sender distrusts.
 
 A relay can still lie about distances or silently drop what it relays; see
 [the threat model](./docs/threat-model.md) for what is planned against it.
