@@ -1,16 +1,13 @@
+import type * as z from "zod/mini";
 import { PlexusIdentityError } from "../errors.js";
+import type { PublicKeyJwkSchema } from "../wire.js";
 import { fromBase64Url, toBase64Url, toHex } from "./encoding.js";
 
 const EC = { namedCurve: "P-256" } as const;
 const ECDSA_SIGN = { name: "ECDSA", hash: "SHA-256" } as const;
 
 /** Clé publique P-256 d'un nœud, au format JWK minimal. */
-export interface PublicKeyJwk {
-  kty: "EC";
-  crv: "P-256";
-  x: string;
-  y: string;
-}
+export type PublicKeyJwk = z.infer<typeof PublicKeyJwkSchema>;
 
 /** Clés telles que les range un stockage capable de conserver des `CryptoKey` (IndexedDB). */
 export interface IdentityKeys {

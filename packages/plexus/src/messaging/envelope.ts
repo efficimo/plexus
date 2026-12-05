@@ -2,9 +2,9 @@ import { PlexusIdentityError } from "../errors.js";
 import { canonicalBytes } from "../identity/encoding.js";
 import { PlexusIdentity, type PublicKeyJwk } from "../identity/PlexusIdentity.js";
 import type { HopAttestation, PlexusEnvelope, Stamps } from "../types.js";
+import { MAX_AVOID } from "../wire.js";
 
-/** Nombre maximal de nœuds dans la liste `avoid` d'un message. */
-export const MAX_AVOID = 32;
+export { MAX_AVOID };
 
 /** Champs couverts par la signature de l'émetteur : tout sauf `hops` et `maxHops`, modifiés en route. */
 function signedBytes(
@@ -78,38 +78,6 @@ export function verifyEnvelope(
   senderKey: PublicKeyJwk,
 ): Promise<boolean> {
   return PlexusIdentity.verify(senderKey, signedBytes(envelope), envelope.signature);
-}
-
-export function isEnvelopeShape(value: unknown): value is PlexusEnvelope {
-  const envelope = value as PlexusEnvelope | null;
-  return (
-    typeof envelope?.msgId === "string" &&
-    typeof envelope.signature === "string" &&
-    typeof envelope.emitAt === "number" &&
-    typeof envelope.maxHops === "number" &&
-    Array.isArray(envelope.hops) &&
-    envelope.hops.every(isHopShape) &&
-    (envelope.avoid === undefined ||
-      (Array.isArray(envelope.avoid) &&
-        envelope.avoid.length <= MAX_AVOID &&
-        envelope.avoid.every((id) => typeof id === "string"))) &&
-    typeof envelope.stamps?.from === "string" &&
-    typeof envelope.stamps.to === "string" &&
-    typeof envelope.stamps.type === "string" &&
-    typeof envelope.publicKey?.x === "string" &&
-    typeof envelope.publicKey.y === "string"
-  );
-}
-
-function isHopShape(value: unknown): value is HopAttestation {
-  const hop = value as HopAttestation | null;
-  return (
-    typeof hop?.nodeId === "string" &&
-    typeof hop.from === "string" &&
-    typeof hop.signature === "string" &&
-    typeof hop.publicKey?.x === "string" &&
-    typeof hop.publicKey.y === "string"
-  );
 }
 
 /** Empreintes des clés déjà vues, calculées une fois par clé (cache borné). */

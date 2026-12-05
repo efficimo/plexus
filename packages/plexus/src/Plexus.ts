@@ -1,4 +1,5 @@
 import { Observable, ObservableValue } from "@efficimo/observable";
+import * as z from "zod/mini";
 import type { BeaconProvider, PresenceEntry, SignalMessage } from "./beacon/BeaconProvider.js";
 import {
   PlexusIdentityError,
@@ -19,7 +20,6 @@ import {
 import {
   attestHop,
   Fingerprints,
-  isEnvelopeShape,
   SeenMessages,
   signEnvelope,
   verifyEnvelope,
@@ -48,15 +48,19 @@ import type {
   Stamps,
   UserEntry,
 } from "./types.js";
+import {
+  ControlFrameSchema,
+  PlexusEnvelopeSchema,
+  PresenceEntrySchema,
+  SignalMessageSchema,
+} from "./wire.js";
 
 const BROADCAST = "broadcast";
 /** Regroupement des annonces de route incrémentales envoyées aux voisins. */
 const ROUTE_FLUSH_DELAY_MS = 50;
 
 /** Trame de contrôle du routage, échangée seulement entre voisins directs. */
-type ControlFrame =
-  | { control: "routes"; offers: RouteOffer[] }
-  | { control: "withdraw"; nodeIds: string[] };
+type ControlFrame = z.infer<typeof ControlFrameSchema>;
 
 interface ResolvedConfig {
   maxDirect: number;
@@ -450,7 +454,6 @@ export class Plexus {
   private async isAuthentic(entry: PresenceEntry): Promise<boolean> {
     if (this.verifiedPresence.get(entry.nodeId) === entry.signature) return true;
     const valid =
-      typeof entry.signature === "string" &&
       (await PlexusIdentity.nodeIdOf(entry.publicKey).catch(() => null)) === entry.nodeId &&
       (await this.userVerifier.verify(entry.user, entry.nodeId)) &&
       (await PlexusIdentity.verify(entry.publicKey, presenceBytes(entry), entry.signature));
@@ -461,9 +464,13 @@ export class Plexus {
   /** Propose une connexion aux pairs du lobby. Seul le plus petit `nodeId` d'une paire initie. */
   private async discover(): Promise<void> {
     if (!this.joined) return;
-    const entries = await this.beacon.list();
+    const entries: unknown[] = await this.beacon.list();
     const now = Date.now();
-    for (const entry of entries) {
+    for (const raw of entries) {
+      // Le lobby n'est pas de confiance : une entrée mal formée est ignorée.
+      const parsed = PresenceEntrySchema.safeParse(raw);
+      if (!parsed.success) continue;
+      const entry = parsed.data;
       const id = entry.nodeId;
       if (id === this.nodeId || !(await this.isAuthentic(entry))) continue;
       // Le pair a redémarré : notre lien vers l'ancienne instance est mort, même s'il paraît ouvert.
@@ -510,8 +517,17 @@ export class Plexus {
 
   private async pollSignals(): Promise<void> {
     if (!this.joined) return;
-    const messages = await this.beacon.drainSignals(this.nodeId);
-    for (const message of messages) {
+    const messages: unknown[] = await this.beacon.drainSignals(this.nodeId);
+    for (const raw of messages) {
+      const parsed = SignalMessageSchema.safeParse(raw);
+      if (!parsed.success) {
+        this.error$.next({
+          context: "signal",
+          error: new Error(`Malformed signal: ${z.prettifyError(parsed.error)}`),
+        });
+        continue;
+      }
+      const message = parsed.data;
       if (message.to !== this.nodeId || message.from === this.nodeId) continue;
       if (
         !(await isAuthenticSignal(message)) ||
@@ -841,16 +857,13 @@ export class Plexus {
 
   private async receiveControl(from: string, frame: ControlFrame): Promise<void> {
     if (frame.control === "withdraw") {
-      const nodeIds = Array.isArray(frame.nodeIds)
-        ? frame.nodeIds.filter((id) => typeof id === "string")
-        : [];
-      this.routesLost(this.router.withdraw(from, nodeIds));
+      this.routesLost(this.router.withdraw(from, frame.nodeIds));
       this.publishState();
       return;
     }
     const valid: RouteOffer[] = [];
-    for (const offer of Array.isArray(frame.offers) ? frame.offers : []) {
-      if (await this.adverts.verify(offer?.advert)) {
+    for (const offer of frame.offers) {
+      if (await this.adverts.verify(offer.advert)) {
         valid.push(offer);
       } else {
         this.error$.next({
@@ -1003,12 +1016,20 @@ export class Plexus {
     }
     const peer = this.peers.get(from);
     if (peer) peer.lastSeen = Date.now();
-    if (isControlFrame(frame)) {
-      await this.receiveControl(from, frame);
-    } else if (isEnvelopeShape(frame)) {
-      await this.receiveEnvelope(from, frame);
+    // Une trame porte `control` (routage entre voisins) ou est une enveloppe de message.
+    const isControl = typeof frame === "object" && frame !== null && "control" in frame;
+    const parsed = isControl
+      ? ControlFrameSchema.safeParse(frame)
+      : PlexusEnvelopeSchema.safeParse(frame);
+    if (!parsed.success) {
+      this.error$.next({
+        context: `receive from ${from}`,
+        error: new Error(`Malformed message: ${z.prettifyError(parsed.error)}`),
+      });
+    } else if ("control" in parsed.data) {
+      await this.receiveControl(from, parsed.data);
     } else {
-      this.error$.next({ context: `receive from ${from}`, error: new Error("Malformed message") });
+      await this.receiveEnvelope(from, parsed.data);
     }
   }
 
@@ -1186,8 +1207,8 @@ function presenceBytes(entry: UnsignedPresence): Uint8Array<ArrayBuffer> {
     "plexus-presence",
     entry.nodeId,
     entry.instanceId,
-    entry.user?.certificate?.signature ?? "",
-    entry.user?.profile?.signature ?? "",
+    entry.user.certificate.signature,
+    entry.user.profile.signature,
     entry.freeSlots,
     entry.publishedAt,
   ]);
@@ -1198,8 +1219,8 @@ function signalBytes(message: UnsignedSignal): Uint8Array<ArrayBuffer> {
     "plexus-signal",
     message.from,
     message.fromInstanceId,
-    message.fromUser?.certificate?.signature ?? "",
-    message.fromUser?.profile?.signature ?? "",
+    message.fromUser.certificate.signature,
+    message.fromUser.profile.signature,
     message.to,
     message.sessionId,
     message.kind,
@@ -1212,14 +1233,8 @@ function candidateOf(nodeId: string, publicKey: PublicKeyJwk, user: PlexusUser):
   return { nodeId, publicKey, ...summarize(user) };
 }
 
-function isControlFrame(value: unknown): value is ControlFrame {
-  const control = (value as { control?: unknown } | null)?.control;
-  return control === "routes" || control === "withdraw";
-}
-
 /** Un signal n'est traité que s'il est signé par la clé dont `from` est l'empreinte. */
 async function isAuthenticSignal(message: SignalMessage): Promise<boolean> {
-  if (typeof message.signature !== "string" || !message.publicKey) return false;
   const nodeId = await PlexusIdentity.nodeIdOf(message.publicKey).catch(() => null);
   return (
     nodeId === message.from &&

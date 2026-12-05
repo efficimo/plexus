@@ -1,22 +1,11 @@
+import type * as z from "zod/mini";
 import { canonicalBytes } from "../identity/encoding.js";
-import { PlexusIdentity, type PublicKeyJwk } from "../identity/PlexusIdentity.js";
+import { PlexusIdentity } from "../identity/PlexusIdentity.js";
 import { type PlexusUser, UserVerifier } from "../identity/user.js";
+import { RouteAdvertSchema } from "../wire.js";
 
-/**
- * Annonce de joignabilité émise et signée par la destination elle-même. Les relais la propagent
- * sans pouvoir la modifier : ils ne peuvent ni inventer une destination, ni prétendre à une route
- * plus fraîche que ce que la destination a signé.
- */
-export interface RouteAdvert {
-  nodeId: string;
-  /** Utilisateur auquel appartient le nœud : certificat et profil signés par sa clé. */
-  user: PlexusUser;
-  publicKey: PublicKeyJwk;
-  /** Croissant pour une même destination, y compris d'un redémarrage à l'autre. */
-  seq: number;
-  issuedAt: number;
-  signature: string;
-}
+/** Annonce de joignabilité signée par la destination (voir `RouteAdvertSchema`). */
+export type RouteAdvert = z.infer<typeof RouteAdvertSchema>;
 
 type UnsignedAdvert = Omit<RouteAdvert, "signature">;
 
@@ -57,8 +46,10 @@ export class AdvertVerifier {
     private readonly maxEntries = 1_000,
   ) {}
 
-  async verify(advert: RouteAdvert): Promise<boolean> {
-    if (!isAdvertShape(advert)) return false;
+  async verify(value: unknown): Promise<boolean> {
+    const parsed = RouteAdvertSchema.safeParse(value);
+    if (!parsed.success) return false;
+    const advert = parsed.data;
     const key = `${advert.nodeId}|${advert.seq}|${advert.signature}`;
     const cached = this.cache.get(key);
     if (cached !== undefined) return cached;
@@ -73,18 +64,4 @@ export class AdvertVerifier {
     this.cache.set(key, valid);
     return valid;
   }
-}
-
-function isAdvertShape(value: unknown): value is RouteAdvert {
-  const advert = value as RouteAdvert | null;
-  return (
-    typeof advert?.nodeId === "string" &&
-    typeof advert.user?.certificate?.signature === "string" &&
-    typeof advert.user.profile?.signature === "string" &&
-    typeof advert.seq === "number" &&
-    typeof advert.issuedAt === "number" &&
-    typeof advert.signature === "string" &&
-    typeof advert.publicKey?.x === "string" &&
-    typeof advert.publicKey?.y === "string"
-  );
 }

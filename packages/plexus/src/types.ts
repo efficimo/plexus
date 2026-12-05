@@ -1,7 +1,9 @@
+import type * as z from "zod/mini";
 import type { BeaconProvider } from "./beacon/BeaconProvider.js";
 import type { PlexusIdentity, PublicKeyJwk } from "./identity/PlexusIdentity.js";
 import type { PlexusUser, UserMetadata } from "./identity/user.js";
 import type { PeerTransport } from "./transport/PeerTransport.js";
+import type { HopAttestationSchema, PlexusEnvelopeSchema, StampsSchema } from "./wire.js";
 
 /**
  * `connecting` : signalisation en cours ; `connected` : lien direct ouvert ;
@@ -32,54 +34,18 @@ export interface Capacity {
   freeSlots: number;
 }
 
-export interface Stamps<T extends string = string> {
-  from: string;
-  /** Identifiant du destinataire, ou `"broadcast"`. */
-  to: string;
+export type Stamps<T extends string = string> = Omit<z.infer<typeof StampsSchema>, "type"> & {
   type: T;
-  requestId?: string;
-  replyTo?: string;
-  /** Présent sur une réponse : la requête a échoué côté distant, `body` décrit l'erreur. */
-  error?: boolean;
-}
+};
 
-export interface PlexusEnvelope<T extends string = string> {
-  msgId: string;
-  /** Nombre maximal de sauts (liens traversés). Hors signature. */
-  maxHops: number;
-  /**
-   * Attestations des relais, dans l'ordre de passage (l'émetteur n'y figure pas). Chacune est
-   * signée par son relais et chaînée à la précédente : un relais ne peut pas s'effacer du chemin.
-   */
-  hops: HopAttestation[];
-  emitAt: number;
-  stamps: Stamps<T>;
-  body: unknown;
-  /**
-   * Nœuds que l'émetteur veut éviter. Signée avec le message : un relais ne peut pas la retirer.
-   * Les relais honnêtes n'inondent pas ces nœuds ; le destinataire vérifie qu'ils n'ont pas été
-   * traversés. Visible de tous les nœuds du chemin.
-   */
-  avoid?: string[];
-  /**
-   * Clé publique de l'émetteur, dont `stamps.from` doit être l'empreinte : un nœud qui n'a pas
-   * encore reçu l'annonce de route de l'émetteur peut quand même vérifier la signature.
-   */
-  publicKey: PublicKeyJwk;
-  /** Signature de l'émetteur d'origine (`stamps.from`) sur tout le reste. */
-  signature: string;
-}
+/** Message signé par son émetteur (voir `PlexusEnvelopeSchema`). */
+export type PlexusEnvelope<T extends string = string> = Omit<
+  z.infer<typeof PlexusEnvelopeSchema>,
+  "stamps"
+> & { stamps: Stamps<T> };
 
 /** « J'ai reçu ce message de `from` » : signé par le relais `nodeId`. */
-export interface HopAttestation {
-  nodeId: string;
-  /** Pair direct qui a remis le message au relais : l'émetteur ou le relais précédent. */
-  from: string;
-  /** Clé du relais, dont `nodeId` doit être l'empreinte. */
-  publicKey: PublicKeyJwk;
-  /** Signature sur le `msgId`, la signature précédente de la chaîne, `from` et `nodeId`. */
-  signature: string;
-}
+export type HopAttestation = z.infer<typeof HopAttestationSchema>;
 
 /** Chemin vérifié d'un message reçu. */
 export interface MessageRoute {

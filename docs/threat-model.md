@@ -29,6 +29,10 @@ données.
 
 ## Défenses en place
 
+- **Entrées validées par schéma.** Tout ce qui arrive d'un pair ou du lobby (trames de routage,
+  messages, présences, signaux, sauvegardes) passe par un schéma Zod Mini avant d'être lu : types
+  stricts, chaînes et listes bornées, champs inconnus écartés. Une trame mal formée est rejetée
+  et signalée (`onError`), avant toute vérification cryptographique.
 - **Identité infalsifiable.** Une paire P-256 par nœud ; le `nodeId` est l'empreinte SHA-256 de la
   clé publique. On ne peut pas revendiquer un `nodeId` sans sa clé privée.
 - **Utilisateurs certifiés.** Le `userId` est l'empreinte de la clé d'un utilisateur ; chaque nœud

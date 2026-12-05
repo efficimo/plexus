@@ -1,11 +1,8 @@
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import { createServer } from "node:http";
-import {
-  LobbyStore,
-  type LobbyStoreOptions,
-  type PresenceEntry,
-  type SignalMessage,
-} from "./LobbyStore.js";
+import * as z from "zod/mini";
+import { LobbyStore, type LobbyStoreOptions } from "./LobbyStore.js";
+import { PresenceEntrySchema, SignalMessageSchema, WithdrawSchema } from "./schemas.js";
 
 export interface LobbyServerOptions extends LobbyStoreOptions {
   /** Taille maximale d'un corps de requête (défaut : 64 Ko). */
@@ -52,18 +49,10 @@ function readJson(req: IncomingMessage, maxBytes: number): Promise<unknown> {
   });
 }
 
-function isObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
-}
-
-function requireStrings(body: unknown, keys: string[]): Record<string, unknown> {
-  if (!isObject(body)) throw new HttpError(400, "Body must be an object");
-  for (const key of keys) {
-    if (typeof body[key] !== "string" || body[key] === "") {
-      throw new HttpError(400, `Field "${key}" must be a non-empty string`);
-    }
-  }
-  return body;
+function parse<T>(schema: z.ZodMiniType<T>, body: unknown): T {
+  const result = z.safeParse(schema, body);
+  if (!result.success) throw new HttpError(400, z.prettifyError(result.error));
+  return result.data;
 }
 
 function send(res: ServerResponse, status: number, data?: unknown): void {
@@ -88,28 +77,18 @@ export function createLobbyServer(options: LobbyServerOptions = {}): Server {
 
     try {
       if (method === "POST" && url.pathname === "/announce") {
-        const body = requireStrings(await readJson(req, maxBodyBytes), ["nodeId", "instanceId"]);
-        if (typeof body.freeSlots !== "number")
-          throw new HttpError(400, "freeSlots must be a number");
-        store.announce(body as unknown as PresenceEntry);
+        store.announce(parse(PresenceEntrySchema, await readJson(req, maxBodyBytes)));
         return send(res, 204);
       }
       if (method === "POST" && url.pathname === "/withdraw") {
-        const body = requireStrings(await readJson(req, maxBodyBytes), ["nodeId"]);
-        store.withdraw(body.nodeId as string);
+        store.withdraw(parse(WithdrawSchema, await readJson(req, maxBodyBytes)).nodeId);
         return send(res, 204);
       }
       if (method === "GET" && url.pathname === "/list") {
         return send(res, 200, store.list());
       }
       if (method === "POST" && url.pathname === "/signal") {
-        const body = requireStrings(await readJson(req, maxBodyBytes), [
-          "from",
-          "to",
-          "sessionId",
-          "kind",
-        ]);
-        store.signal(body as unknown as SignalMessage);
+        store.signal(parse(SignalMessageSchema, await readJson(req, maxBodyBytes)));
         return send(res, 204);
       }
       const drain = url.pathname.match(/^\/signals\/([^/]+)\/drain$/);
