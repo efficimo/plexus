@@ -24,6 +24,12 @@ export function detectTabIdentityStore(passphrase?: string): Promise<DetectedIde
   return detectIdentityStore({ dbName: `plexus-demo-${tabKey()}`, passphrase });
 }
 
+/** `?maxDirect=2` (par exemple) limite les liens directs, pour voir des nœuds joints par relais. */
+export function maxDirectFromUrl(): number | undefined {
+  const value = Number(new URLSearchParams(location.search).get("maxDirect"));
+  return Number.isInteger(value) && value > 0 ? value : undefined;
+}
+
 export function userIdFor(nodeId: string): string {
   const existing = sessionStorage.getItem("plexus:userId");
   if (existing) return existing;

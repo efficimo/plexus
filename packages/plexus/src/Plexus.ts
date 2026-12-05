@@ -8,7 +8,17 @@ import {
 } from "./errors.js";
 import { canonicalBytes } from "./identity/encoding.js";
 import { PlexusIdentity, type PublicKeyJwk } from "./identity/PlexusIdentity.js";
+import {
+  isEnvelopeShape,
+  SeenMessages,
+  SenderKeys,
+  signEnvelope,
+  verifyEnvelope,
+} from "./messaging/envelope.js";
+import { PendingQueue } from "./messaging/PendingQueue.js";
 import type { ReadonlyObservable, ReadonlyObservableValue } from "./observable.js";
+import { AdvertVerifier, createAdvert, type RouteAdvert } from "./routing/advert.js";
+import { type RouteOffer, Router } from "./routing/Router.js";
 import { Scheduler } from "./scheduler/Scheduler.js";
 import type {
   PeerLink,
@@ -17,9 +27,24 @@ import type {
   PendingOffer,
 } from "./transport/PeerTransport.js";
 import { WebRtcTransport } from "./transport/WebRtcTransport.js";
-import type { Capacity, NodeEntry, PlexusConfig, PlexusEnvelope, Stamps } from "./types.js";
+import type {
+  Capacity,
+  DropReason,
+  NodeEntry,
+  PeerCandidate,
+  PlexusConfig,
+  PlexusEnvelope,
+  Stamps,
+} from "./types.js";
 
-const DEFAULT_MAX_HOPS = 16;
+const BROADCAST = "broadcast";
+/** Regroupement des annonces de route incrémentales envoyées aux voisins. */
+const ROUTE_FLUSH_DELAY_MS = 50;
+
+/** Trame de contrôle du routage, échangée seulement entre voisins directs. */
+type ControlFrame =
+  | { control: "routes"; offers: RouteOffer[] }
+  | { control: "withdraw"; nodeIds: string[] };
 
 interface ResolvedConfig {
   maxDirect: number;
@@ -29,6 +54,10 @@ interface ResolvedConfig {
   connectTimeoutMs: number;
   retryDelayMs: number;
   requestTimeoutMs: number;
+  routeAdvertIntervalMs: number;
+  maxHops: number;
+  pendingTtlMs: number;
+  replayWindowMs: number;
 }
 
 /** Connexion en cours d'établissement avec un pair. */
@@ -43,6 +72,7 @@ interface PendingConnection {
 }
 
 interface PendingRequest {
+  to: string;
   resolve(body: unknown): void;
   reject(error: Error): void;
   timer: ReturnType<typeof setTimeout>;
@@ -61,8 +91,9 @@ interface Peer {
 /**
  * Nœud du maillage Plexus.
  *
- * État actuel : découverte via le lobby, connexions WebRTC directes, échange de messages avec les
- * pairs directs. Le routage multi-sauts, le gateway entre onglets et le chiffrement viendront ensuite.
+ * Découverte via le lobby, connexions WebRTC directes, routage multi-sauts à vecteur de distances
+ * (annonces signées par la destination), messages signés par leur émetteur d'origine. Le gateway
+ * entre onglets et le chiffrement de bout en bout viendront ensuite.
  */
 export class Plexus {
   readonly identity: PlexusIdentity;
@@ -90,13 +121,16 @@ export class Plexus {
     body: unknown;
     latency: number;
   }>;
-  /** Erreur interne non fatale (lobby injoignable, message illisible…). */
+  /** Message abandonné par ce nœud, émis par lui ou relayé (`reason`). */
+  readonly onMessageDropped: ReadonlyObservable<{ envelope: PlexusEnvelope; reason: DropReason }>;
+  /** Erreur interne non fatale (lobby injoignable, message rejeté…). */
   readonly onError: ReadonlyObservable<{ context: string; error: unknown }>;
 
   private readonly beacon: BeaconProvider;
   private readonly transport: PeerTransport;
   private readonly config: ResolvedConfig;
   private readonly scheduler: Scheduler;
+  private readonly acceptPeer?: PlexusConfig["acceptPeer"];
 
   private readonly peers = new Map<string, Peer>();
   private readonly connecting = new Map<string, PendingConnection>();
@@ -104,6 +138,16 @@ export class Plexus {
   private readonly pendingRequests = new Map<string, PendingRequest>();
   /** Dernière signature de présence vérifiée par nœud, pour ne pas revérifier à chaque tour. */
   private readonly verifiedPresence = new Map<string, string>();
+  private readonly router: Router;
+  private readonly adverts = new AdvertVerifier();
+  private readonly pending = new PendingQueue();
+  private readonly seen = new SeenMessages();
+  private readonly senderKeys = new SenderKeys();
+  /** Routes modifiées ou perdues depuis le dernier envoi incrémental aux voisins. */
+  private readonly dirtyRoutes = new Set<string>();
+  private readonly lostRoutes = new Set<string>();
+  private flushTimer?: ReturnType<typeof setTimeout>;
+  private seq = 0;
   private joined = false;
 
   private readonly nodes$ = new ObservableValue<Record<string, NodeEntry>>({});
@@ -124,6 +168,10 @@ export class Plexus {
     body: unknown;
     latency: number;
   }>();
+  private readonly messageDropped$ = new Observable<{
+    envelope: PlexusEnvelope;
+    reason: DropReason;
+  }>();
   private readonly error$ = new Observable<{ context: string; error: unknown }>();
 
   constructor(config: PlexusConfig) {
@@ -142,7 +190,13 @@ export class Plexus {
       connectTimeoutMs: config.connectTimeoutMs ?? 20_000,
       retryDelayMs: config.retryDelayMs ?? 30_000,
       requestTimeoutMs: config.requestTimeoutMs ?? 10_000,
+      routeAdvertIntervalMs: config.routeAdvertIntervalMs ?? 10_000,
+      maxHops: config.maxHops ?? 16,
+      pendingTtlMs: config.pendingTtlMs ?? 30_000,
+      replayWindowMs: config.replayWindowMs ?? 5 * 60_000,
     };
+    this.acceptPeer = config.acceptPeer;
+    this.router = new Router(this.identity.nodeId, { maxHops: this.config.maxHops });
     this.capacity$ = new ObservableValue<Capacity>({
       maxDirect: this.config.maxDirect,
       freeSlots: this.config.maxDirect,
@@ -156,13 +210,15 @@ export class Plexus {
     this.onMessageReceived = this.messageReceived$;
     this.onRequest = this.request$;
     this.onResponse = this.response$;
+    this.onMessageDropped = this.messageDropped$;
     this.onError = this.error$;
 
     this.scheduler = new Scheduler((task, error) => this.error$.next({ context: task, error }))
       .every("announce", this.config.announceIntervalMs, () => this.announce())
       .every("discover", this.config.discoveryIntervalMs, () => this.discover())
       .every("signals", this.config.signalPollIntervalMs, () => this.pollSignals())
-      .every("sweep", 1_000, () => this.sweep());
+      .every("routes", this.config.routeAdvertIntervalMs, () => this.advertise())
+      .every("sweep", Math.min(1_000, this.config.routeAdvertIntervalMs), () => this.sweep());
   }
 
   get nodeId(): string {
@@ -193,6 +249,15 @@ export class Plexus {
       pending.reject(new PlexusStateError(`Node left before request ${requestId} completed`));
     }
     this.pendingRequests.clear();
+    for (const message of this.pending.clear()) {
+      message.reject(new PlexusStateError("Node left before the message could be routed"));
+    }
+    clearTimeout(this.flushTimer);
+    this.flushTimer = undefined;
+    this.dirtyRoutes.clear();
+    this.lostRoutes.clear();
+    this.router.clear();
+    this.publishState();
     try {
       await this.beacon.withdraw(this.nodeId);
     } catch (error) {
@@ -200,19 +265,26 @@ export class Plexus {
     }
   }
 
-  /** Envoie un message à un pair direct. Lève `PlexusNoRouteError` s'il n'est pas connecté. */
+  /**
+   * Envoie un message à un nœud, directement ou par relais. Se résout quand le message a quitté
+   * le nœud ; sans route au bout de `pendingTtlMs`, se rejette en `PlexusNoRouteError`.
+   */
   async send(options: { to: string; type: string; body?: unknown }): Promise<void> {
-    this.transmit(options.to, this.envelope({ to: options.to, type: options.type }, options.body));
+    this.assertJoined();
+    await this.dispatch(await this.sign({ to: options.to, type: options.type }, options.body));
   }
 
-  /** Envoie un message à tous les pairs directs. Retourne le nombre de pairs atteints. */
+  /**
+   * Diffuse un message à tout le maillage : chaque nœud le relaie à ses voisins, une seule
+   * livraison par nœud. Retourne le nombre de pairs directs atteints.
+   */
   async broadcast(options: { type: string; body?: unknown }): Promise<number> {
     this.assertJoined();
-    const envelope = this.envelope({ to: "broadcast", type: options.type }, options.body);
+    const envelope = await this.sign({ to: BROADCAST, type: options.type }, options.body);
     let reached = 0;
     for (const nodeId of [...this.peers.keys()]) {
       try {
-        this.transmit(nodeId, envelope);
+        this.sendTo(nodeId, envelope);
         reached++;
       } catch (error) {
         this.error$.next({ context: "broadcast", error });
@@ -221,34 +293,37 @@ export class Plexus {
     return reached;
   }
 
-  /** Envoie une requête et attend la réponse du pair (`onRequest` côté distant). */
+  /** Envoie une requête et attend la réponse du nœud (`onRequest` côté distant). */
   async request<T = unknown>(options: {
     to: string;
     type: string;
     body?: unknown;
     timeout?: number;
   }): Promise<T> {
+    this.assertJoined();
     const requestId = crypto.randomUUID();
     const timeoutMs = options.timeout ?? this.config.requestTimeoutMs;
-    const envelope = this.envelope({ to: options.to, type: options.type, requestId }, options.body);
+    const envelope = await this.sign(
+      { to: options.to, type: options.type, requestId },
+      options.body,
+    );
     return new Promise<T>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pendingRequests.delete(requestId);
         reject(new PlexusTimeoutError(requestId, timeoutMs));
       }, timeoutMs);
       this.pendingRequests.set(requestId, {
+        to: options.to,
         resolve: (body) => resolve(body as T),
         reject,
         timer,
         sentAt: Date.now(),
       });
-      try {
-        this.transmit(options.to, envelope);
-      } catch (error) {
+      this.dispatch(envelope).catch((error) => {
+        if (!this.pendingRequests.delete(requestId)) return;
         clearTimeout(timer);
-        this.pendingRequests.delete(requestId);
         reject(error);
-      }
+      });
     });
   }
 
@@ -299,6 +374,11 @@ export class Plexus {
       if (this.peers.has(id) || this.connecting.has(id)) continue;
       if (!(this.nodeId < id) || entry.freeSlots <= 0) continue;
       if ((this.retryAfter.get(id) ?? 0) > now) continue;
+      if (!(await this.accepts({ nodeId: id, userId: entry.userId, publicKey: entry.publicKey }))) {
+        continue;
+      }
+      // L'application a pu répondre de façon asynchrone : l'état a pu changer entre-temps.
+      if (this.peers.has(id) || this.connecting.has(id) || this.freeSlots() === 0) continue;
       void this.initiate(id, entry.instanceId, entry.userId, entry.publicKey);
     }
   }
@@ -352,6 +432,11 @@ export class Plexus {
   private async handleOffer(message: SignalMessage): Promise<void> {
     const { from, sessionId } = message;
     if (!message.sdp) return;
+    const candidate = { nodeId: from, userId: message.fromUserId, publicKey: message.publicKey };
+    if (!(await this.accepts(candidate))) {
+      await this.beacon.signal(await this.signalTo(from, sessionId, "reject"));
+      return;
+    }
     // Un pair qui revient (onglet rechargé, même nodeId) remplace l'ancien lien, peut-être mort.
     this.peers.get(from)?.link.close();
     if (this.connecting.has(from)) this.abortConnection(from, "superseded");
@@ -397,6 +482,16 @@ export class Plexus {
     this.failConnection(message.from, message.sessionId, new Error("rejected"));
   }
 
+  private async accepts(peer: PeerCandidate): Promise<boolean> {
+    if (!this.acceptPeer) return true;
+    try {
+      return (await this.acceptPeer(peer)) === true;
+    } catch (error) {
+      this.error$.next({ context: "acceptPeer", error });
+      return false;
+    }
+  }
+
   private async signalTo(
     to: string,
     sessionId: string,
@@ -428,13 +523,21 @@ export class Plexus {
     this.publishState();
   }
 
-  /** Abandonne les connexions qui ne se sont pas ouvertes à temps. */
+  /**
+   * Abandonne les connexions qui ne se sont pas ouvertes à temps, les routes dont la destination
+   * ne s'annonce plus et les messages restés trop longtemps sans route.
+   */
   private sweep(): void {
     const deadline = Date.now() - this.config.connectTimeoutMs;
     for (const [nodeId, pending] of this.connecting) {
       if (pending.startedAt < deadline) {
         this.failConnection(nodeId, pending.sessionId, new Error("connection timed out"));
       }
+    }
+    this.routesLost(this.router.expire(3 * this.config.routeAdvertIntervalMs));
+    for (const message of this.pending.expire(this.config.pendingTtlMs)) {
+      this.drop(message.envelope, "noRoute");
+      message.reject(new PlexusNoRouteError(message.envelope.stamps.to));
     }
   }
 
@@ -462,7 +565,14 @@ export class Plexus {
     }
     this.connecting.delete(nodeId);
     this.retryAfter.delete(nodeId);
-    const messages = link.onMessage.subscribe((data) => this.receive(nodeId, data));
+    // Traitement en série par lien : la vérification des signatures est asynchrone, l'ordre
+    // d'arrivée doit pourtant être respecté.
+    let inbox = Promise.resolve();
+    const messages = link.onMessage.subscribe((data) => {
+      inbox = inbox
+        .then(() => this.receive(nodeId, data))
+        .catch((error) => this.error$.next({ context: `receive from ${nodeId}`, error }));
+    });
     const closes = link.onClose.subscribe(() => this.closeLink(nodeId, link));
     this.peers.set(nodeId, {
       link,
@@ -477,6 +587,8 @@ export class Plexus {
     });
     this.peerConnected$.next({ nodeId, userId: pending.userId });
     this.publishState();
+    this.flushPending(nodeId);
+    void this.greet(nodeId).catch((error) => this.error$.next({ context: "routes", error }));
   }
 
   private closeLink(nodeId: string, link: PeerLink): void {
@@ -485,6 +597,7 @@ export class Plexus {
     peer.unsubscribe();
     this.peers.delete(nodeId);
     this.peerLost$.next({ nodeId, reason: "link closed" });
+    this.routesLost(this.router.removeVia(nodeId));
     this.publishState();
   }
 
@@ -510,50 +623,305 @@ export class Plexus {
         publicKey: peer.publicKey,
       };
     }
+    for (const [nodeId, route] of this.router.all()) {
+      if (nodes[nodeId]) continue;
+      nodes[nodeId] = {
+        nodeId,
+        userId: route.advert.userId,
+        distance: route.distance,
+        state: "routed",
+        via: route.nextHop,
+        lastSeen: route.updatedAt,
+        publicKey: route.advert.publicKey,
+      };
+    }
     this.nodes$.next(nodes);
     this.capacity$.next({ maxDirect: this.config.maxDirect, freeSlots: this.freeSlots() });
   }
 
+  // --- Routage ---
+
+  private nextAdvert(): Promise<RouteAdvert> {
+    // Croissant même d'un redémarrage à l'autre : les voisins oublient vite l'ancienne instance.
+    this.seq = Math.max(this.seq + 1, Date.now());
+    return createAdvert(this.identity, this.userId, this.seq);
+  }
+
+  /** Renouvelle l'annonce du nœud et l'envoie à ses voisins, qui la propagent. */
+  private async advertise(): Promise<void> {
+    if (!this.joined) return;
+    const advert = await this.nextAdvert();
+    for (const nodeId of this.peers.keys()) {
+      this.sendFrame(nodeId, { control: "routes", offers: [{ advert, distance: 0 }] });
+    }
+  }
+
+  /** Nouveau voisin : annonce fraîche du nœud et table complète. */
+  private async greet(nodeId: string): Promise<void> {
+    // Un numéro neuf, pour qu'un voisin qui nous avait perdus nous reprenne aussitôt.
+    const advert = await this.nextAdvert();
+    if (!this.peers.has(nodeId)) return;
+    this.sendFrame(nodeId, {
+      control: "routes",
+      offers: [{ advert, distance: 0 }, ...this.router.exportFor(nodeId)],
+    });
+  }
+
+  private async receiveControl(from: string, frame: ControlFrame): Promise<void> {
+    if (frame.control === "withdraw") {
+      const nodeIds = Array.isArray(frame.nodeIds)
+        ? frame.nodeIds.filter((id) => typeof id === "string")
+        : [];
+      this.routesLost(this.router.withdraw(from, nodeIds));
+      this.publishState();
+      return;
+    }
+    const valid: RouteOffer[] = [];
+    for (const offer of Array.isArray(frame.offers) ? frame.offers : []) {
+      if (await this.adverts.verify(offer?.advert)) {
+        valid.push(offer);
+      } else {
+        this.error$.next({
+          context: `routes from ${from}`,
+          error: new Error("Rejected a route advert with an invalid signature"),
+        });
+      }
+    }
+    // Le lien a pu se fermer pendant la vérification.
+    if (!this.peers.has(from)) return;
+    this.routesUpdated(this.router.apply(from, valid));
+  }
+
+  private routesUpdated(nodeIds: string[]): void {
+    if (nodeIds.length === 0) return;
+    for (const nodeId of nodeIds) {
+      this.lostRoutes.delete(nodeId);
+      this.dirtyRoutes.add(nodeId);
+    }
+    this.scheduleRouteFlush();
+    this.publishState();
+    for (const nodeId of nodeIds) this.flushPending(nodeId);
+  }
+
+  private routesLost(nodeIds: string[]): void {
+    if (nodeIds.length === 0) return;
+    for (const nodeId of nodeIds) {
+      this.dirtyRoutes.delete(nodeId);
+      this.lostRoutes.add(nodeId);
+    }
+    this.scheduleRouteFlush();
+    this.publishState();
+  }
+
+  private scheduleRouteFlush(): void {
+    if (this.flushTimer !== undefined || !this.joined) return;
+    this.flushTimer = setTimeout(() => {
+      this.flushTimer = undefined;
+      this.flushRoutes();
+    }, ROUTE_FLUSH_DELAY_MS);
+  }
+
+  /** Envoie aux voisins les routes modifiées et les retraits depuis le dernier envoi. */
+  private flushRoutes(): void {
+    const dirty = new Set(this.dirtyRoutes);
+    const lost = [...this.lostRoutes];
+    this.dirtyRoutes.clear();
+    this.lostRoutes.clear();
+    for (const nodeId of this.peers.keys()) {
+      const offers = this.router.exportFor(nodeId).filter((o) => dirty.has(o.advert.nodeId));
+      if (offers.length > 0) this.sendFrame(nodeId, { control: "routes", offers });
+      // Retrait empoisonné : une route qui passe désormais par ce voisin ne doit pas lui revenir.
+      const withdrawn = [
+        ...lost,
+        ...[...dirty].filter((id) => this.router.get(id)?.nextHop === nodeId),
+      ];
+      if (withdrawn.length > 0) this.sendFrame(nodeId, { control: "withdraw", nodeIds: withdrawn });
+    }
+  }
+
+  /** Pair direct par lequel joindre `nodeId`, s'il y en a un. */
+  private nextHopFor(nodeId: string): string | undefined {
+    if (this.peers.has(nodeId)) return nodeId;
+    const route = this.router.get(nodeId);
+    return route && this.peers.has(route.nextHop) ? route.nextHop : undefined;
+  }
+
+  private publicKeyOf(nodeId: string): PublicKeyJwk | undefined {
+    if (nodeId === this.nodeId) return this.identity.publicKey;
+    return this.peers.get(nodeId)?.publicKey ?? this.router.get(nodeId)?.advert.publicKey;
+  }
+
   // --- Messages ---
 
-  private envelope(stamps: Omit<Stamps, "from">, body: unknown): PlexusEnvelope {
-    return {
-      msgId: crypto.randomUUID(),
-      maxHops: DEFAULT_MAX_HOPS,
-      hops: [this.nodeId],
-      emitAt: Date.now(),
-      stamps: { from: this.nodeId, ...stamps },
+  private async sign(stamps: Omit<Stamps, "from">, body: unknown): Promise<PlexusEnvelope> {
+    const envelope = await signEnvelope(
+      this.identity,
+      { from: this.nodeId, ...stamps },
       body,
-    };
+      this.config.maxHops,
+    );
+    // Nos propres messages, s'ils nous reviennent par un autre chemin, sont des doublons.
+    this.seen.markIfNew(envelope.msgId);
+    return envelope;
   }
 
-  private transmit(nodeId: string, envelope: PlexusEnvelope): void {
-    this.assertJoined();
+  private sendTo(nodeId: string, message: PlexusEnvelope | ControlFrame): void {
     const peer = this.peers.get(nodeId);
     if (!peer) throw new PlexusNoRouteError(nodeId);
-    peer.link.send(JSON.stringify(envelope));
+    peer.link.send(JSON.stringify(message));
   }
 
-  private receive(from: string, data: string): void {
-    let envelope: PlexusEnvelope;
+  private sendFrame(nodeId: string, frame: ControlFrame): void {
     try {
-      envelope = JSON.parse(data) as PlexusEnvelope;
-      if (typeof envelope?.stamps?.type !== "string") throw new Error("missing stamps");
+      this.sendTo(nodeId, frame);
+    } catch (error) {
+      this.error$.next({ context: `routes to ${nodeId}`, error });
+    }
+  }
+
+  /**
+   * Fait partir un message vers sa destination, ou le met en file en attendant une route.
+   * La promesse se résout quand le message a quitté le nœud.
+   */
+  private dispatch(envelope: PlexusEnvelope): Promise<void> {
+    const nextHop = this.nextHopFor(envelope.stamps.to);
+    if (nextHop) {
+      try {
+        this.sendTo(nextHop, envelope);
+        return Promise.resolve();
+      } catch (error) {
+        return Promise.reject(error);
+      }
+    }
+    return new Promise((resolve, reject) => {
+      const evicted = this.pending.enqueue(envelope, { resolve, reject });
+      if (evicted) {
+        this.drop(evicted.envelope, "noRoute");
+        evicted.reject(new PlexusNoRouteError(evicted.envelope.stamps.to));
+      }
+    });
+  }
+
+  /** Une route vers `nodeId` vient d'apparaître : envoie les messages qui l'attendaient. */
+  private flushPending(nodeId: string): void {
+    const nextHop = this.nextHopFor(nodeId);
+    if (!nextHop) return;
+    for (const message of this.pending.drain(nodeId)) {
+      try {
+        this.sendTo(nextHop, message.envelope);
+        message.resolve();
+      } catch (error) {
+        message.reject(error instanceof Error ? error : new Error(String(error)));
+      }
+    }
+  }
+
+  private async receive(from: string, data: string): Promise<void> {
+    let frame: unknown;
+    try {
+      frame = JSON.parse(data);
     } catch (error) {
       this.error$.next({ context: `receive from ${from}`, error });
       return;
     }
     const peer = this.peers.get(from);
     if (peer) peer.lastSeen = Date.now();
-    // Sur un lien direct, l'expéditeur est le pair : on ne fait pas confiance au champ déclaré.
-    const stamps: Stamps = { ...envelope.stamps, from };
-
-    if (stamps.replyTo) {
-      this.handleResponse(stamps, envelope.body);
-    } else if (stamps.requestId) {
-      this.handleRequest(stamps, envelope.body);
+    if (isControlFrame(frame)) {
+      await this.receiveControl(from, frame);
+    } else if (isEnvelopeShape(frame)) {
+      await this.receiveEnvelope(from, frame);
     } else {
-      this.messageReceived$.next({ stamps, body: envelope.body });
+      this.error$.next({ context: `receive from ${from}`, error: new Error("Malformed message") });
+    }
+  }
+
+  /**
+   * Contrôles dans l'ordre du moins coûteux au plus coûteux : doublon, boucle, sauts, fenêtre
+   * anti-rejeu, signature de l'émetteur d'origine. Le `msgId` n'est retenu qu'une fois la
+   * signature vérifiée, pour qu'une copie falsifiée ne bloque pas l'authentique.
+   */
+  private async receiveEnvelope(from: string, envelope: PlexusEnvelope): Promise<void> {
+    if (this.seen.has(envelope.msgId)) return;
+    if (envelope.hops.includes(this.nodeId)) return this.drop(envelope, "loop");
+    if (envelope.hops.length > this.hopLimit(envelope)) return this.drop(envelope, "maxHops");
+    if (Math.abs(Date.now() - envelope.emitAt) > this.config.replayWindowMs) {
+      return this.reject(from, envelope, "expired");
+    }
+    // Clé déjà connue (pair direct, annonce de route) ou, à défaut, celle portée par l'enveloppe.
+    const key = this.publicKeyOf(envelope.stamps.from) ?? (await this.senderKeys.resolve(envelope));
+    if (!key) return this.reject(from, envelope, "unknownSender");
+    if (!(await verifyEnvelope(envelope, key))) return this.reject(from, envelope, "badSignature");
+    if (!this.seen.markIfNew(envelope.msgId)) return;
+
+    const { to } = envelope.stamps;
+    if (to === this.nodeId) {
+      this.deliver(envelope);
+    } else if (to === BROADCAST) {
+      this.deliver(envelope);
+      this.flood(from, envelope);
+    } else {
+      this.relay(envelope);
+    }
+  }
+
+  /** Nombre maximal de liens traversés : celui de l'émetteur, plafonné par le nôtre. */
+  private hopLimit(envelope: PlexusEnvelope): number {
+    return Math.min(envelope.maxHops, this.config.maxHops);
+  }
+
+  private forwarded(envelope: PlexusEnvelope): PlexusEnvelope | undefined {
+    if (envelope.hops.length + 1 > this.hopLimit(envelope)) {
+      this.drop(envelope, "maxHops");
+      return undefined;
+    }
+    return { ...envelope, hops: [...envelope.hops, this.nodeId] };
+  }
+
+  private flood(from: string, envelope: PlexusEnvelope): void {
+    const next = this.forwarded(envelope);
+    if (!next) return;
+    for (const nodeId of [...this.peers.keys()]) {
+      if (nodeId === from || envelope.hops.includes(nodeId)) continue;
+      this.relayTo(nodeId, next);
+    }
+  }
+
+  private relay(envelope: PlexusEnvelope): void {
+    const next = this.forwarded(envelope);
+    // Abandon déjà signalé par `onMessageDropped` en cas d'expiration en file.
+    if (next) this.dispatch(next).catch(() => undefined);
+  }
+
+  private relayTo(nodeId: string, envelope: PlexusEnvelope): void {
+    try {
+      this.sendTo(nodeId, envelope);
+    } catch (error) {
+      this.error$.next({ context: `relay to ${nodeId}`, error });
+    }
+  }
+
+  private drop(envelope: PlexusEnvelope, reason: DropReason): void {
+    this.messageDropped$.next({ envelope, reason });
+  }
+
+  private reject(from: string, envelope: PlexusEnvelope, reason: DropReason): void {
+    this.drop(envelope, reason);
+    this.error$.next({
+      context: `receive from ${from}`,
+      error: new Error(
+        `Rejected message ${envelope.msgId} claiming to come from ${envelope.stamps.from}: ${reason}`,
+      ),
+    });
+  }
+
+  private deliver(envelope: PlexusEnvelope): void {
+    const { stamps, body } = envelope;
+    if (stamps.replyTo) {
+      this.handleResponse(stamps, body);
+    } else if (stamps.requestId) {
+      this.handleRequest(stamps, body);
+    } else {
+      this.messageReceived$.next({ stamps, body });
     }
   }
 
@@ -563,15 +931,12 @@ export class Plexus {
     const respond = (responseBody: unknown, error: boolean) => {
       if (answered) return;
       answered = true;
-      const response = this.envelope(
+      this.sign(
         { to: stamps.from, type: stamps.type, replyTo: requestId, ...(error && { error }) },
         responseBody,
-      );
-      try {
-        this.transmit(stamps.from, response);
-      } catch (cause) {
-        this.error$.next({ context: `reply to ${stamps.from}`, error: cause });
-      }
+      )
+        .then((response) => this.dispatch(response))
+        .catch((cause) => this.error$.next({ context: `reply to ${stamps.from}`, error: cause }));
     };
     this.request$.next({
       stamps,
@@ -584,7 +949,8 @@ export class Plexus {
   private handleResponse(stamps: Stamps, body: unknown): void {
     const requestId = stamps.replyTo as string;
     const pending = this.pendingRequests.get(requestId);
-    if (!pending) return;
+    // Seul le destinataire de la requête peut y répondre.
+    if (!pending || pending.to !== stamps.from) return;
     this.pendingRequests.delete(requestId);
     clearTimeout(pending.timer);
     if (stamps.error) {
@@ -626,6 +992,11 @@ function signalBytes(message: UnsignedSignal): Uint8Array<ArrayBuffer> {
     message.sdp ?? "",
     message.sentAt,
   ]);
+}
+
+function isControlFrame(value: unknown): value is ControlFrame {
+  const control = (value as { control?: unknown } | null)?.control;
+  return control === "routes" || control === "withdraw";
 }
 
 /** Un signal n'est traité que s'il est signé par la clé dont `from` est l'empreinte. */

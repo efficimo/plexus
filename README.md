@@ -76,6 +76,9 @@ npm run dev -w demo
 
 Open the URL in **multiple tabs or browsers on the same machine** and click "Rejoindre la constellation" in each. The nodes will discover each other via the local lobby and connect peer-to-peer via WebRTC.
 
+Add `?maxDirect=2` to the URL to cap direct links: with four tabs, the nodes form a ring and each
+one reaches the opposite node through a relay (`relayé`, `via …`).
+
 > The local lobby uses `HttpBeacon` — no encryption, no credentials. It is meant for local development only.
 
 ---
@@ -88,8 +91,10 @@ Open the URL in **multiple tabs or browsers on the same machine** and click "Rej
 | ------------------------------------------------------------------------------------------ | ---------- |
 | Discovery through a lobby (`BeaconProvider`), addressed WebRTC signalling                  | ✅         |
 | Direct WebRTC connections, reconnection of a restarted peer                                | ✅         |
-| `send` / `broadcast` / `request` between **direct** peers                                  | ✅         |
-| Multi-hop routing (distance-vector)                                                        | ⏳ planned |
+| `send` / `broadcast` / `request`, directly or through relays                               | ✅         |
+| Multi-hop routing (distance-vector, route adverts signed by the destination)               | ✅         |
+| Messages signed by their sender, replay protection, `acceptPeer` access control            | ✅         |
+| Signed end-to-end acknowledgements, neighbour reputation (black-hole defence)              | ⏳ planned |
 | One gateway per browser (tab election)                                                     | ⏳ planned |
 | Cryptographic identity (`nodeId` = public key fingerprint), signed presence and signalling | ✅         |
 | Application-level encryption for multi-hop messages (direct links are DTLS-encrypted)      | ⏳ planned |
@@ -131,10 +136,12 @@ node.onError.subscribe(({ context, error }) => console.warn(context, error));
 
 await node.join();
 
-// To a direct peer — throws PlexusNoRouteError if it is not connected
+// To any node, directly or through relays. Waits up to `pendingTtlMs` (30 s) for a route,
+// then rejects with PlexusNoRouteError
 await node.send({ to: "e5f6a7b8", type: "HELLO", body: { text: "Salut !" } });
 
-// To every direct peer — returns how many were reached
+// To the whole mesh, relayed hop by hop, delivered once per node.
+// Returns how many direct peers were reached
 await node.broadcast({ type: "SYNC", body: {} });
 
 // Request / response
@@ -149,6 +156,33 @@ await node.leave();
 
 A node that comes back with the same identity (reloaded tab) replaces its previous connection
 automatically.
+
+### Routing and access control
+
+Each node opens at most `maxDirect` direct links and reaches the others through relays.
+`node.nodes` lists both: `state: "connected"` for direct peers, `state: "routed"` with `distance`
+and `via` (the next hop) for the others.
+
+- Every node periodically signs a **route advert** (`routeAdvertIntervalMs`, 10 s) carrying an
+  increasing sequence number. Relays propagate it but cannot forge a destination or a fresher
+  route; a route not refreshed for three intervals expires.
+- Every message is **signed by its original sender**; relays can neither alter it nor speak for
+  someone else. A message already seen, or whose timestamp is outside `replayWindowMs` (5 min),
+  is rejected. Rejections are reported on `onError`, every dropped message on `onMessageDropped`.
+- `acceptPeer` decides who may open a direct link with the node — the hook for an allow-list:
+
+```typescript
+const team = new Set(["a1b2c3…", "d4e5f6…"]); // nodeIds of trusted keys
+const node = new Plexus({
+  identity,
+  userId,
+  beacon,
+  acceptPeer: ({ nodeId }) => team.has(nodeId),
+});
+```
+
+A relay can still lie about distances or silently drop what it relays; see
+[the threat model](./docs/threat-model.md) for what is planned against it.
 
 ### Identity
 

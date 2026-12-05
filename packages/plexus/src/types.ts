@@ -2,15 +2,21 @@ import type { BeaconProvider } from "./beacon/BeaconProvider.js";
 import type { PlexusIdentity, PublicKeyJwk } from "./identity/PlexusIdentity.js";
 import type { PeerTransport } from "./transport/PeerTransport.js";
 
-/** `connecting` : signalisation en cours ; `connected` : lien direct ouvert. */
-export type PeerState = "connecting" | "connected";
+/**
+ * `connecting` : signalisation en cours ; `connected` : lien direct ouvert ;
+ * `routed` : joignable par l'intermédiaire d'autres nœuds.
+ */
+export type PeerState = "connecting" | "connected" | "routed";
 
-/** Un pair connu du nœud. Pour l'instant, seuls les pairs directs (distance 1) existent. */
+/** Un nœud connu : pair direct (distance 1) ou joignable par relais (distance > 1). */
 export interface NodeEntry {
   nodeId: string;
   userId: string;
+  /** Nombre de sauts jusqu'au nœud. */
   distance: number;
   state: PeerState;
+  /** Pour un nœud `routed` : le pair direct par lequel passent les messages. */
+  via?: string;
   /** Instant de la dernière activité observée (connexion ou message reçu). */
   lastSeen: number;
   /** Clé publique vérifiée du pair (son `nodeId` en est l'empreinte). */
@@ -35,11 +41,20 @@ export interface Stamps<T extends string = string> {
 
 export interface PlexusEnvelope<T extends string = string> {
   msgId: string;
+  /** Nombre maximal de sauts (liens traversés). Hors signature. */
   maxHops: number;
+  /** Nœuds traversés, émetteur en tête. Complété par chaque relais, hors signature. */
   hops: string[];
   emitAt: number;
   stamps: Stamps<T>;
   body: unknown;
+  /**
+   * Clé publique de l'émetteur, dont `stamps.from` doit être l'empreinte : un nœud qui n'a pas
+   * encore reçu l'annonce de route de l'émetteur peut quand même vérifier la signature.
+   */
+  publicKey: PublicKeyJwk;
+  /** Signature de l'émetteur d'origine (`stamps.from`) sur tout le reste. */
+  signature: string;
 }
 
 export interface PlexusConfig {
@@ -66,22 +81,41 @@ export interface PlexusConfig {
   retryDelayMs?: number;
   /** Timeout par défaut de `request()` (défaut : 10 s). */
   requestTimeoutMs?: number;
+  /**
+   * Contrôle d'accès : appelé avant d'ouvrir un lien direct, dans les deux sens. Retourner `false`
+   * refuse le pair (liste blanche, parrainage…). Défaut : tout pair authentifié est accepté.
+   */
+  acceptPeer?: (peer: PeerCandidate) => boolean | Promise<boolean>;
+  /** Émission de l'annonce de route signée du nœud (défaut : 10 s). Expiration à 3 ×. */
+  routeAdvertIntervalMs?: number;
+  /** Nombre maximal de sauts d'un message ; c'est aussi la distance « infinie » (défaut : 16). */
+  maxHops?: number;
+  /** Attente maximale d'une route pour un message en file (défaut : 30 s). */
+  pendingTtlMs?: number;
+  /** Écart toléré entre l'horodatage d'un message et l'horloge locale (défaut : 5 min). */
+  replayWindowMs?: number;
 }
 
-// --- Types internes réservés aux phases suivantes (routage, file pendante) ---
+/**
+ * Raison de l'abandon d'un message.
+ * - `loop` : le message est déjà passé par ce nœud ;
+ * - `maxHops` : nombre maximal de sauts atteint ;
+ * - `expired` : horodatage hors de la fenêtre anti-rejeu ;
+ * - `noRoute` : aucune route apparue avant la fin du délai d'attente ;
+ * - `unknownSender` : la clé fournie n'est pas celle de l'émetteur déclaré ;
+ * - `badSignature` : signature de l'émetteur invalide.
+ */
+export type DropReason =
+  | "loop"
+  | "maxHops"
+  | "expired"
+  | "noRoute"
+  | "unknownSender"
+  | "badSignature";
 
-export type DropReason = "loop" | "maxHops" | "expired" | "noRoute" | "peerFailed";
-
-export interface RoutingEntry {
-  nextHop: string;
-  distance: number;
-  latency: number;
-  freeSlots: number;
-  lastSeen: number;
-}
-
-export interface PendingMessage<T extends string = string> {
-  envelope: PlexusEnvelope<T>;
-  queuedAt: number;
-  attempts: number;
+/** Pair candidat soumis à `PlexusConfig.acceptPeer`. Sa clé a déjà été vérifiée. */
+export interface PeerCandidate {
+  nodeId: string;
+  userId: string;
+  publicKey: PublicKeyJwk;
 }
