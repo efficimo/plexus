@@ -15,6 +15,11 @@ export async function waitFor(
   }
 }
 
+/** Route vue par `node` vers `target`, ou `undefined`. */
+export function routeTo(node: Plexus, target: Plexus) {
+  return node.nodes.getValue()[target.nodeId];
+}
+
 export function connectedIds(node: Plexus): string[] {
   return Object.values(node.nodes.getValue())
     .filter((entry) => entry.state === "connected")
@@ -50,6 +55,8 @@ export function memoryMesh(overrides: Partial<PlexusConfig> = {}) {
         connectTimeoutMs: 500,
         retryDelayMs: 100,
         requestTimeoutMs: 500,
+        routeAdvertIntervalMs: 100,
+        pendingTtlMs: 300,
         ...overrides,
         ...extra,
       });

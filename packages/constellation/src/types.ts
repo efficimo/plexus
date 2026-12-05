@@ -7,6 +7,8 @@ export interface ConstellationGraphProps {
 
 export interface NodeCardProps {
   entry: NodeEntry;
+  /** Nom du relais (`entry.via`) à afficher pour un nœud joint par relais. */
+  viaLabel?: string;
   className?: string;
 }
 

@@ -23,7 +23,9 @@ export type { WebRtcTransportOptions } from "./transport/WebRtcTransport.js";
 export { WebRtcTransport } from "./transport/WebRtcTransport.js";
 export type {
   Capacity,
+  DropReason,
   NodeEntry,
+  PeerCandidate,
   PeerState,
   PlexusConfig,
   PlexusEnvelope,

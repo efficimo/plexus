@@ -16,7 +16,7 @@ export function ConstellationGraph({ node, className }: ConstellationGraphProps)
         </span>{" "}
         —{" "}
         <span>
-          {entries.length} pair{entries.length !== 1 ? "s" : ""}
+          {entries.length} nœud{entries.length !== 1 ? "s" : ""}
         </span>{" "}
         —{" "}
         <span>
@@ -27,7 +27,7 @@ export function ConstellationGraph({ node, className }: ConstellationGraphProps)
       <ul>
         {entries.map((entry) => (
           <li key={entry.nodeId}>
-            <NodeCard entry={entry} />
+            <NodeCard entry={entry} viaLabel={entry.via ? nodes[entry.via]?.userId : undefined} />
           </li>
         ))}
       </ul>

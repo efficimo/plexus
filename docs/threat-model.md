@@ -1,8 +1,8 @@
 # Modèle de menace de Plexus
 
 Ce document dit contre quoi Plexus se protège, ce qui est déjà en place, et ce qui reste à faire.
-Il sert de référence aux phases suivantes : routage multi-sauts, gateway par navigateur,
-chiffrement de bout en bout.
+Il sert de référence aux phases suivantes : fiabilité du routage (ACK, réputation), gateway par
+navigateur, chiffrement de bout en bout.
 
 ## Ce qu'on protège
 
@@ -19,7 +19,7 @@ chiffrement de bout en bout.
 | ----------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
 | **Lobby malveillant** (ou quiconque peut y écrire)    | Lit, modifie, supprime, rejoue présences et signaux                                                   |
 | **Pair direct malveillant**                           | Envoie ce qu'il veut sur son lien, ment sur ses capacités                                             |
-| **Relais malveillant** (avec le routage multi-sauts)  | Lit les métadonnées, jette, retarde, modifie ou rejoue les messages qu'il relaie, ment sur ses routes |
+| **Relais malveillant**                                | Lit les métadonnées, jette, retarde, modifie ou rejoue les messages qu'il relaie, ment sur ses routes |
 | **Attaquant Sybil**                                   | Crée autant d'identités qu'il veut pour peser sur le maillage                                         |
 | **Observateur réseau**                                | Voit le trafic chiffré, les adresses IP, les volumes                                                  |
 | **Script sur l'origine** (XSS, dépendance compromise) | S'exécute dans la page de l'application qui embarque Plexus                                           |
@@ -37,8 +37,24 @@ données.
   signature couvre le SDP, donc l'empreinte DTLS. Un lobby malveillant ne peut pas s'interposer
   entre deux nœuds : il peut seulement empêcher la connexion.
 - **Liens directs chiffrés** par DTLS (WebRTC).
-- **Expéditeur fiable sur un lien direct.** `stamps.from` est forcé à l'identité du pair, quoi que
-  déclare le message.
+- **Messages signés par leur émetteur d'origine.** La signature couvre `msgId`, `from`, `to`, type,
+  identifiants de requête, horodatage et corps ; elle exclut seulement `hops` et `maxHops`, que les
+  relais modifient. La clé utilisée est celle du pair direct, de l'annonce de route, ou celle que
+  porte l'enveloppe si `from` en est l'empreinte. Un relais ne peut ni modifier un message ni
+  parler au nom d'un autre. Seul le destinataire d'une requête peut y répondre.
+- **Anti-rejeu.** Un `msgId` déjà vu est ignoré (mémoire bornée à 2 000 messages) ; un horodatage
+  qui s'écarte de plus de `replayWindowMs` (5 min) de l'horloge locale est rejeté. Le `msgId`
+  n'est retenu qu'après vérification de la signature : une copie falsifiée ne bloque pas
+  l'authentique.
+- **Routes ancrées sur la destination.** Chaque nœud signe périodiquement une annonce de route
+  avec un numéro de séquence croissant. Les relais la propagent sans pouvoir la modifier : ils ne
+  peuvent ni inventer une destination, ni annoncer une route plus fraîche que ce que la
+  destination a signé. Un voisin ne peut retirer que les routes qui passent par lui ; une route
+  perdue ne revient qu'avec une annonce plus récente de la destination.
+- **Boucles et inondation bornées.** Un message qui repasse par un nœud, ou qui dépasse `maxHops`
+  sauts, est abandonné ; un broadcast n'est livré et relayé qu'une fois par nœud.
+- **Contrôle d'accès `acceptPeer`.** L'application décide qui peut ouvrir un lien direct avec le
+  nœud, dans les deux sens (initiation et offre reçue).
 - **Clés privées non extractibles.** Un script peut s'en servir mais pas les lire. Exception :
   une identité créée `exportable` garde une copie lisible, nécessaire à la sauvegarde.
 - **Sauvegarde chiffrée par phrase de passe** (PBKDF2 600 000 itérations + AES-GCM).
@@ -51,11 +67,11 @@ Un relais annonce des routes très courtes vers beaucoup de nœuds, attire le tr
 en totalité (trou noir) ou en partie (trou gris). Il peut aussi le faire involontairement : lien
 saturé, onglet en veille.
 
-**Risque actuel : nul**, car les messages ne passent que par lien direct. **Il apparaît avec le
-routage multi-sauts**, et un routage à vecteur de distances naïf y est particulièrement exposé,
-puisqu'il croit les distances annoncées.
+**Risque actuel : présent.** Le routage multi-sauts est en place. Les numéros de séquence signés
+empêchent d'inventer une route plus fraîche, mais un relais peut encore **annoncer une distance
+plus courte que la réalité** et jeter ce qu'il reçoit. Rien ne le détecte encore.
 
-Défenses prévues :
+Défenses (la 3 est en place, les autres sont prévues) :
 
 1. **Accusés de réception signés de bout en bout.** Le destinataire renvoie un ACK signé avec sa clé
    et lié au `msgId`. Aucun relais ne peut le forger. Sans ACK dans le délai, l'expéditeur sait que
@@ -64,7 +80,7 @@ Défenses prévues :
    observations** : taux d'ACK obtenus par les routes qui passent par eux, latence mesurée. Un
    voisin dont le score passe sous un seuil n'est plus utilisé comme relais, puis est déconnecté.
    On ne croit jamais un nœud qui se déclare lui-même rapide ou bien placé.
-3. **Annonces de route ancrées sur la destination** (DSDV). Le numéro de séquence d'une route est
+3. **Annonces de route ancrées sur la destination** (DSDV, **en place**). Le numéro de séquence d'une route est
    émis et **signé par la destination**. Un relais ne peut pas inventer une route plus fraîche que
    la réalité. Il peut encore mentir sur la distance : c'est la réputation qui le rattrape.
 4. **Redondance.** Les messages marqués importants partent par deux chemins disjoints quand ils
@@ -90,8 +106,10 @@ Défenses, de la plus forte à la plus ouverte :
    débit par IP au lobby, et un nombre maximal de connexions directes venant d'identités jamais
    vues. Ces mesures ralentissent l'attaque sans la bloquer.
 
-L'API devrait offrir un point d'extension unique, par exemple
-`acceptPeer(publicKey, presence) => boolean`, que l'application branche sur la stratégie de son choix.
+Le point d'extension existe : `acceptPeer({ nodeId, userId, publicKey }) => boolean | Promise<boolean>`,
+appelé avant chaque lien direct. L'application y branche la stratégie de son choix. Il ne filtre
+que les liens directs : un nœud refusé peut encore être joint, et parler, par relais. Filtrer
+aussi les messages relayés viendra avec les identités parrainées.
 
 ### Confidentialité des messages relayés
 
@@ -112,7 +130,8 @@ Structure d'enveloppe recommandée :
   puis AES-GCM. Le `header` est passé en données associées : il reste lisible mais toute
   modification est détectée.
 - La signature ne couvre pas `route`, sinon chaque relais la casserait en décrémentant les sauts.
-- Le destinataire rejette un `msgId` déjà vu (rejeu) et un horodatage trop ancien.
+  C'est déjà le cas des enveloppes actuelles (`hops` et `maxHops` hors signature).
+- Le destinataire rejette un `msgId` déjà vu (rejeu) et un horodatage trop ancien : en place.
 - Les métadonnées (`from`, `to`, type, taille, horaires) restent visibles des relais : c'est une
   limite assumée.
 - Les broadcasts ne peuvent pas être chiffrés pour un destinataire unique : ils restent signés mais
@@ -150,11 +169,13 @@ ce navigateur.
 
 ## Feuille de route sécurité
 
-| Phase               | Sujet           | Défenses                                                                         |
-| ------------------- | --------------- | -------------------------------------------------------------------------------- |
-| Fait                | Identité        | Identité par clé, présence et signalisation signées                              |
-| Routage multi-sauts | Trou noir       | ACK signés, réputation locale, numéros de séquence signés par la destination     |
-| Routage multi-sauts | Rejeu           | `msgId` déjà vus, fenêtre d'horodatage, signaux trop anciens rejetés             |
-| Chiffrement         | Confidentialité | Enveloppe `header` / `route` / `payload` / `signature`, chiffrement systématique |
-| Contrôle d'accès    | Sybil           | Hook `acceptPeer`, liste blanche, identités parrainées                           |
-| Robustesse          | Trou gris, DoS  | Redondance de chemins, plusieurs lobbys, partage de réputation pondéré           |
+| Phase            | Sujet           | Défenses                                                                         |
+| ---------------- | --------------- | -------------------------------------------------------------------------------- |
+| Fait             | Identité        | Identité par clé, présence et signalisation signées                              |
+| Fait             | Routage         | Annonces signées par la destination, messages signés, `msgId` et horodatage      |
+| Fait             | Sybil           | Hook `acceptPeer` (liste blanche côté application)                               |
+| Fiabilité        | Trou noir       | ACK signés de bout en bout, réputation locale des voisins                        |
+| Fiabilité        | Rejeu (lobby)   | Signaux trop anciens rejetés                                                     |
+| Chiffrement      | Confidentialité | Enveloppe `header` / `route` / `payload` / `signature`, chiffrement systématique |
+| Contrôle d'accès | Sybil           | Identités parrainées, filtrage des messages relayés                              |
+| Robustesse       | Trou gris, DoS  | Redondance de chemins, plusieurs lobbys, partage de réputation pondéré           |

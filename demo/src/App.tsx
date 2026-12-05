@@ -7,7 +7,13 @@ import {
   Plexus,
 } from "@efficimo/plexus";
 import { type ChangeEvent, useEffect, useState } from "react";
-import { createLocalBeacon, detectTabIdentityStore, downloadJson, userIdFor } from "./config.js";
+import {
+  createLocalBeacon,
+  detectTabIdentityStore,
+  downloadJson,
+  maxDirectFromUrl,
+  userIdFor,
+} from "./config.js";
 
 const MODE_LABELS: Record<IdentityStoreMode, string> = {
   indexeddb: "IndexedDB",
@@ -59,6 +65,7 @@ export default function App() {
       identity,
       userId: userIdFor(identity.nodeId),
       beacon: createLocalBeacon(),
+      maxDirect: maxDirectFromUrl(),
     });
     await n.join();
     setMode(detected.mode);
@@ -84,7 +91,9 @@ export default function App() {
     run(async () => {
       if (!node) return;
       const reached = await node.broadcast({ type: "PING", body: { at: Date.now() } });
-      setStatus(`PING envoyé à ${reached} pair${reached > 1 ? "s" : ""}`);
+      setStatus(
+        `PING diffusé par ${reached} pair${reached > 1 ? "s" : ""} direct${reached > 1 ? "s" : ""}`,
+      );
     });
 
   const leave = async () => {
