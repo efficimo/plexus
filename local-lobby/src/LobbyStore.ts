@@ -2,7 +2,8 @@
 export interface PresenceEntry {
   nodeId: string;
   instanceId: string;
-  userId: string;
+  // Utilisateur (certificat et profil signés) : opaque pour le lobby, vérifié par les nœuds.
+  user: unknown;
   freeSlots: number;
   publishedAt: number;
   // Clé publique et signature : opaques pour le lobby, vérifiées par les nœuds.
@@ -13,7 +14,7 @@ export interface PresenceEntry {
 export interface SignalMessage {
   from: string;
   fromInstanceId: string;
-  fromUserId: string;
+  fromUser: unknown;
   to: string;
   sessionId: string;
   kind: "offer" | "answer" | "reject";

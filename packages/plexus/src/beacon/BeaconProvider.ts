@@ -1,4 +1,5 @@
 import type { PublicKeyJwk } from "../identity/PlexusIdentity.js";
+import type { PlexusUser } from "../identity/user.js";
 
 /** Présence d'un nœud dans le lobby : ce qu'il faut savoir pour lui proposer une connexion. */
 export interface PresenceEntry {
@@ -9,7 +10,8 @@ export interface PresenceEntry {
    * détecté comme mort.
    */
   instanceId: string;
-  userId: string;
+  /** Utilisateur du nœud : certificat et profil signés par la clé utilisateur. */
+  user: PlexusUser;
   /** Connexions directes que le nœud peut encore accepter. */
   freeSlots: number;
   publishedAt: number;
@@ -26,7 +28,8 @@ export interface PresenceEntry {
 export interface SignalMessage {
   from: string;
   fromInstanceId: string;
-  fromUserId: string;
+  /** Utilisateur de l'émetteur, vérifié avant toute connexion (`acceptPeer`). */
+  fromUser: PlexusUser;
   to: string;
   sessionId: string;
   kind: "offer" | "answer" | "reject";

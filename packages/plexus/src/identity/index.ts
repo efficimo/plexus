@@ -18,3 +18,17 @@ export { loadOrCreateIdentity } from "./stores/IdentityStore.js";
 export type { IndexedDbIdentityStoreOptions } from "./stores/IndexedDbIdentityStore.js";
 export { IndexedDbIdentityStore } from "./stores/IndexedDbIdentityStore.js";
 export { MemoryIdentityStore } from "./stores/MemoryIdentityStore.js";
+export type {
+  NodeCertificate,
+  PlexusUser,
+  UserMetadata,
+  UserProfile,
+  UserSummary,
+} from "./user.js";
+export {
+  certifyNode,
+  createPlexusUser,
+  MAX_METADATA_BYTES,
+  signProfile,
+  UserVerifier,
+} from "./user.js";

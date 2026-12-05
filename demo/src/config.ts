@@ -19,9 +19,17 @@ function tabKey(): string {
   return created;
 }
 
-/** Meilleur stockage d'identité disponible pour cet onglet (IndexedDB, chiffré, ou mémoire). */
+/** Identité du nœud : propre à l'onglet (IndexedDB, chiffré, ou mémoire). */
 export function detectTabIdentityStore(passphrase?: string): Promise<DetectedIdentityStore> {
   return detectIdentityStore({ dbName: `plexus-demo-${tabKey()}`, passphrase });
+}
+
+/**
+ * Identité de l'utilisateur : partagée par tous les onglets du navigateur. Deux onglets sont deux
+ * nœuds du même utilisateur. C'est elle qu'on sauvegarde pour changer d'appareil.
+ */
+export function detectUserIdentityStore(passphrase?: string): Promise<DetectedIdentityStore> {
+  return detectIdentityStore({ dbName: "plexus-demo-user", passphrase });
 }
 
 /** `?maxDirect=2` (par exemple) limite les liens directs, pour voir des nœuds joints par relais. */
@@ -30,12 +38,13 @@ export function maxDirectFromUrl(): number | undefined {
   return Number.isInteger(value) && value > 0 ? value : undefined;
 }
 
-export function userIdFor(nodeId: string): string {
-  const existing = sessionStorage.getItem("plexus:userId");
-  if (existing) return existing;
-  const created = `Architecte-${nodeId.slice(0, 4)}`;
-  sessionStorage.setItem("plexus:userId", created);
-  return created;
+/** Nom affiché, mémorisé pour le navigateur (il est aussi publié dans le profil signé). */
+export function nameFor(userId: string): string {
+  return localStorage.getItem("plexus:name") ?? `Architecte-${userId.slice(0, 4)}`;
+}
+
+export function rememberName(name: string): void {
+  localStorage.setItem("plexus:name", name);
 }
 
 /** Télécharge un objet JSON : fonctionne dans tous les navigateurs (pas de File System Access API). */

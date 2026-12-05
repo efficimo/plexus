@@ -31,6 +31,9 @@ données.
 
 - **Identité infalsifiable.** Une paire P-256 par nœud ; le `nodeId` est l'empreinte SHA-256 de la
   clé publique. On ne peut pas revendiquer un `nodeId` sans sa clé privée.
+- **Utilisateurs certifiés.** Le `userId` est l'empreinte de la clé d'un utilisateur ; chaque nœud
+  présente un certificat signé par elle, et le profil public (métadonnées) est signé par la même
+  clé. Ils sont vérifiés à chaque arrivée (présence, signalisation, annonces de route).
 - **Présence signée.** Une entrée du lobby n'est retenue que si elle est signée par la clé dont son
   `nodeId` est l'empreinte.
 - **Signalisation signée et liée au canal.** Les offres et réponses WebRTC sont signées, et la
@@ -163,8 +166,15 @@ ce navigateur.
 
 ### Divers
 
-- `userId` est un nom d'affichage choisi par le nœud : signé mais **pas unique**. Ne jamais
-  l'utiliser pour autoriser quoi que ce soit ; seul le `nodeId` fait foi.
+- Le `userId` est l'empreinte de la clé d'un utilisateur, et chaque nœud présente un
+  certificat signé par cette clé. On peut donc autoriser par utilisateur (`acceptPeer`). Les
+  métadonnées du profil (`name`…) sont signées par la même clé, mais restent **déclaratives** :
+  deux utilisateurs peuvent choisir le même `name`. Seul le `userId` fait foi.
+- **Pas de révocation.** Un certificat de nœud reste valide tant que la clé utilisateur n'est pas
+  remplacée : un appareil perdu reste rattaché à l'utilisateur. Une liste de révocation signée
+  (ou des certificats à durée limitée) viendra plus tard.
+- Un relais peut retenir une annonce et propager un **profil plus ancien** encore valablement
+  signé, jusqu'à l'annonce suivante. Il ne peut pas en fabriquer un.
 - Les adresses IP sont visibles des pairs directs (candidats ICE) et du serveur STUN/TURN.
 
 ## Feuille de route sécurité
@@ -174,6 +184,8 @@ ce navigateur.
 | Fait             | Identité        | Identité par clé, présence et signalisation signées                              |
 | Fait             | Routage         | Annonces signées par la destination, messages signés, `msgId` et horodatage      |
 | Fait             | Sybil           | Hook `acceptPeer` (liste blanche côté application)                               |
+| Fait             | Utilisateurs    | `userId` par clé, nœuds certifiés, profil signé                                  |
+| Utilisateurs     | Révocation      | Liste de révocation signée ou certificats à durée limitée                        |
 | Fiabilité        | Trou noir       | ACK signés de bout en bout, réputation locale des voisins                        |
 | Fiabilité        | Rejeu (lobby)   | Signaux trop anciens rejetés                                                     |
 | Chiffrement      | Confidentialité | Enveloppe `header` / `route` / `payload` / `signature`, chiffrement systématique |

@@ -1,10 +1,13 @@
 import { useCapacity } from "./hooks/useCapacity.js";
 import { useNodes } from "./hooks/useNodes.js";
-import { NodeCard } from "./NodeCard.js";
+import { useUsers } from "./hooks/useUsers.js";
+import { displayName, NodeCard } from "./NodeCard.js";
 import type { ConstellationGraphProps } from "./types.js";
 
 export function ConstellationGraph({ node, className }: ConstellationGraphProps) {
   const nodes = useNodes(node);
+  const users = useUsers(node);
+  const userCount = Object.keys(users).length;
   const capacity = useCapacity(node);
   const entries = Object.values(nodes).sort((a, b) => a.nodeId.localeCompare(b.nodeId));
 
@@ -12,11 +15,13 @@ export function ConstellationGraph({ node, className }: ConstellationGraphProps)
     <section className={className}>
       <header>
         <span>
-          {node.userId} (<code>{node.nodeId.slice(0, 8)}</code>)
+          {displayName(node.userId, node.user.profile.metadata)} (
+          <code>{node.nodeId.slice(0, 8)}</code>)
         </span>{" "}
         —{" "}
         <span>
-          {entries.length} nœud{entries.length !== 1 ? "s" : ""}
+          {userCount} utilisateur{userCount !== 1 ? "s" : ""}, {entries.length} nœud
+          {entries.length !== 1 ? "s" : ""}
         </span>{" "}
         —{" "}
         <span>
@@ -27,7 +32,14 @@ export function ConstellationGraph({ node, className }: ConstellationGraphProps)
       <ul>
         {entries.map((entry) => (
           <li key={entry.nodeId}>
-            <NodeCard entry={entry} viaLabel={entry.via ? nodes[entry.via]?.userId : undefined} />
+            <NodeCard
+              entry={entry}
+              viaLabel={
+                entry.via && nodes[entry.via]
+                  ? displayName(nodes[entry.via].userId, nodes[entry.via].metadata)
+                  : undefined
+              }
+            />
           </li>
         ))}
       </ul>
