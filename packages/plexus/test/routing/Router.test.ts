@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import type { PlexusUser } from "../../src/identity/user.js";
 import type { RouteAdvert } from "../../src/routing/advert.js";
 import { Router } from "../../src/routing/Router.js";
 
 /** Les signatures sont vérifiées avant le Router : une annonce factice suffit ici. */
-const advert = (nodeId: string, seq: number, userId = nodeId): RouteAdvert => ({
+const advert = (nodeId: string, seq: number): RouteAdvert => ({
   nodeId,
-  userId,
+  user: {} as PlexusUser,
   publicKey: { kty: "EC", crv: "P-256", x: nodeId, y: nodeId },
   seq,
   issuedAt: 0,

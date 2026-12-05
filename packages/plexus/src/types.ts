@@ -1,5 +1,6 @@
 import type { BeaconProvider } from "./beacon/BeaconProvider.js";
 import type { PlexusIdentity, PublicKeyJwk } from "./identity/PlexusIdentity.js";
+import type { PlexusUser, UserMetadata } from "./identity/user.js";
 import type { PeerTransport } from "./transport/PeerTransport.js";
 
 /**
@@ -11,7 +12,10 @@ export type PeerState = "connecting" | "connected" | "routed";
 /** Un nœud connu : pair direct (distance 1) ou joignable par relais (distance > 1). */
 export interface NodeEntry {
   nodeId: string;
+  /** Utilisateur du nœud : empreinte de sa clé, vérifiée par certificat. */
   userId: string;
+  /** Métadonnées publiques de l'utilisateur, signées par sa clé (profil le plus récent). */
+  metadata: UserMetadata;
   /** Nombre de sauts jusqu'au nœud. */
   distance: number;
   state: PeerState;
@@ -60,8 +64,11 @@ export interface PlexusEnvelope<T extends string = string> {
 export interface PlexusConfig {
   /** Identité cryptographique du nœud : son `nodeId` est l'empreinte de sa clé publique. */
   identity: PlexusIdentity;
-  /** Nom affiché aux autres nœuds (non authentifié au-delà de la signature du nœud). */
-  userId: string;
+  /**
+   * Utilisateur du nœud : certificat du nœud et profil, signés par la clé utilisateur
+   * (`createPlexusUser`). Le `userId` est l'empreinte de cette clé.
+   */
+  user: PlexusUser;
   beacon: BeaconProvider;
   /** Fabrique de liens directs (défaut : `WebRtcTransport` avec `iceServers`). */
   transport?: PeerTransport;
@@ -116,6 +123,18 @@ export type DropReason =
 /** Pair candidat soumis à `PlexusConfig.acceptPeer`. Sa clé a déjà été vérifiée. */
 export interface PeerCandidate {
   nodeId: string;
-  userId: string;
   publicKey: PublicKeyJwk;
+  /** Utilisateur vérifié du nœud : une liste blanche peut porter sur des utilisateurs. */
+  userId: string;
+  metadata: UserMetadata;
+}
+
+/** Utilisateur connu du maillage et ses nœuds. */
+export interface UserEntry {
+  userId: string;
+  /** Clé publique de l'utilisateur (`userId` en est l'empreinte). */
+  publicKey: PublicKeyJwk;
+  /** Métadonnées du profil le plus récent vu parmi ses nœuds. */
+  metadata: UserMetadata;
+  nodeIds: string[];
 }

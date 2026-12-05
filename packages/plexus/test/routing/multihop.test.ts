@@ -47,7 +47,7 @@ describe("Routage multi-sauts", () => {
     await waitFor(routed(a, c, b, 2), { label: "route A → C" });
     await waitFor(routed(c, a, b, 2), { label: "route C → A" });
     assert.deepEqual(connectedIds(a), [b.nodeId]);
-    assert.equal(routeTo(a, c)?.userId, "user-c");
+    assert.equal(routeTo(a, c)?.metadata.name, "user-c");
 
     const received: string[] = [];
     for (const [label, node] of [
@@ -73,8 +73,6 @@ describe("Routage multi-sauts", () => {
     const [a, b, c] = await chain(mesh, ["a", "b", "c"], { pendingTtlMs: 3_000 });
     const received: unknown[] = [];
     c.onMessageReceived.subscribe(({ body }) => received.push(body));
-    for (const n of [a, b, c])
-      n.onMessageDropped.subscribe((e) => console.log("DROP", n.userId, e.reason));
     await Promise.all([a.join(), b.join()]);
 
     const sent = a.send({ to: c.nodeId, type: "EARLY", body: "hello" });
@@ -119,7 +117,8 @@ describe("Routage multi-sauts", () => {
     await waitFor(() => lost.includes("rejected"), { label: "refus" });
     assert.deepEqual(connectedIds(initiator), []);
     assert.equal(candidates[0]?.nodeId, initiator.nodeId);
-    assert.equal(candidates[0]?.userId, "user-low");
+    assert.equal(candidates[0]?.userId, initiator.userId);
+    assert.equal(candidates[0]?.metadata.name, "user-low");
     assert.deepEqual(candidates[0]?.publicKey, initiator.identity.publicKey);
   });
 });

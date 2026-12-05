@@ -1,5 +1,6 @@
 import { MemoryBeacon } from "../src/beacon/MemoryBeacon.js";
 import { PlexusIdentity } from "../src/identity/PlexusIdentity.js";
+import { createPlexusUser } from "../src/identity/user.js";
 import { Plexus } from "../src/Plexus.js";
 import { MemoryNetwork, MemoryTransport } from "../src/transport/MemoryTransport.js";
 import type { PlexusConfig } from "../src/types.js";
@@ -41,12 +42,18 @@ export function memoryMesh(overrides: Partial<PlexusConfig> = {}) {
     beacon,
     network,
     nodes,
-    /** Crée un nœud avec une identité neuve (ou celle fournie) ; `label` sert de `userId`. */
-    async create(label: string, extra: Partial<PlexusConfig> = {}): Promise<Plexus> {
+    /**
+     * Crée un nœud avec une identité neuve (ou celle fournie). Son utilisateur est `userIdentity`,
+     * ou à défaut le nœud lui-même ; `label` sert de nom (`metadata.name`).
+     */
+    async create(
+      label: string,
+      { userIdentity, ...extra }: Partial<PlexusConfig> & { userIdentity?: PlexusIdentity } = {},
+    ): Promise<Plexus> {
       const identity = extra.identity ?? (await PlexusIdentity.generate());
       const node = new Plexus({
         identity,
-        userId: `user-${label}`,
+        user: await createPlexusUser(userIdentity ?? identity, identity, { name: `user-${label}` }),
         beacon,
         transport: new MemoryTransport(network, identity.nodeId),
         announceIntervalMs: 50,

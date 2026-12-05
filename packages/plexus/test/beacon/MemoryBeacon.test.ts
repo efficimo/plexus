@@ -2,12 +2,15 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { SignalMessage } from "../../src/beacon/BeaconProvider.js";
 import { MemoryBeacon } from "../../src/beacon/MemoryBeacon.js";
+import type { PlexusUser } from "../../src/identity/user.js";
 
 const key = { kty: "EC" as const, crv: "P-256" as const, x: "x", y: "y" };
+/** Opaque pour le lobby : seuls les nœuds vérifient l'utilisateur. */
+const user = {} as PlexusUser;
 const presence = {
   nodeId: "a",
   instanceId: "i",
-  userId: "A",
+  user,
   freeSlots: 5,
   publishedAt: 0,
   publicKey: key,
@@ -16,7 +19,7 @@ const presence = {
 const signal = (to: string): SignalMessage => ({
   from: "a",
   fromInstanceId: "i",
-  fromUserId: "A",
+  fromUser: user,
   to,
   sessionId: crypto.randomUUID(),
   kind: "offer",

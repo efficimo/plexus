@@ -5,7 +5,7 @@ import { LobbyStore, type SignalMessage } from "../src/LobbyStore.js";
 const presence = (nodeId: string) => ({
   nodeId,
   instanceId: "i",
-  userId: nodeId,
+  user: {},
   freeSlots: 4,
   publishedAt: 0,
   publicKey: {},
@@ -14,7 +14,7 @@ const presence = (nodeId: string) => ({
 const signal = (to: string, sessionId: string): SignalMessage => ({
   from: "a",
   fromInstanceId: "i",
-  fromUserId: "A",
+  fromUser: {},
   to,
   sessionId,
   kind: "offer",

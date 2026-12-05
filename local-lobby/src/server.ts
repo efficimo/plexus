@@ -88,11 +88,7 @@ export function createLobbyServer(options: LobbyServerOptions = {}): Server {
 
     try {
       if (method === "POST" && url.pathname === "/announce") {
-        const body = requireStrings(await readJson(req, maxBodyBytes), [
-          "nodeId",
-          "instanceId",
-          "userId",
-        ]);
+        const body = requireStrings(await readJson(req, maxBodyBytes), ["nodeId", "instanceId"]);
         if (typeof body.freeSlots !== "number")
           throw new HttpError(400, "freeSlots must be a number");
         store.announce(body as unknown as PresenceEntry);

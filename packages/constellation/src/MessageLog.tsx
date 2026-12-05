@@ -1,11 +1,14 @@
-import type { Stamps } from "@efficimo/plexus";
+import type { Stamps, UserSummary } from "@efficimo/plexus";
 import { useEffect, useState } from "react";
+import { displayName } from "./NodeCard.js";
 import type { MessageLogProps } from "./types.js";
 
 interface LogEntry {
   id: string;
   kind: "message" | "request" | "response";
   stamps: Stamps;
+  /** Utilisateur vérifié de l'émetteur, s'il est connu. */
+  from?: string;
   at: number;
 }
 
@@ -13,13 +16,14 @@ export function MessageLog({ node, maxEntries = 50, className }: MessageLogProps
   const [log, setLog] = useState<LogEntry[]>([]);
 
   useEffect(() => {
-    const push = (kind: LogEntry["kind"], stamps: Stamps) => {
-      const entry = { id: crypto.randomUUID(), kind, stamps, at: Date.now() };
+    const push = (kind: LogEntry["kind"], stamps: Stamps, user?: UserSummary) => {
+      const from = user && displayName(user.userId, user.metadata);
+      const entry = { id: crypto.randomUUID(), kind, stamps, from, at: Date.now() };
       setLog((previous) => [entry, ...previous].slice(0, maxEntries));
     };
     const subscriptions = [
-      node.onMessageReceived.subscribe(({ stamps }) => push("message", stamps)),
-      node.onRequest.subscribe(({ stamps }) => push("request", stamps)),
+      node.onMessageReceived.subscribe(({ stamps, user }) => push("message", stamps, user)),
+      node.onRequest.subscribe(({ stamps, user }) => push("request", stamps, user)),
       node.onResponse.subscribe(({ stamps }) => push("response", stamps)),
     ];
     return () => {
@@ -36,7 +40,7 @@ export function MessageLog({ node, maxEntries = 50, className }: MessageLogProps
             <time>{new Date(entry.at).toLocaleTimeString()}</time> <span>{entry.kind}</span>{" "}
             <strong>{entry.stamps.type}</strong>{" "}
             <span>
-              {entry.stamps.from.slice(0, 8)} → {entry.stamps.to.slice(0, 8)}
+              {entry.from ?? entry.stamps.from.slice(0, 8)} → {entry.stamps.to.slice(0, 8)}
             </span>
           </li>
         ))}

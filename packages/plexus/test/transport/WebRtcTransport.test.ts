@@ -3,6 +3,7 @@ import { after, before, describe, it } from "node:test";
 import { RTCPeerConnection } from "node-datachannel/polyfill";
 import { MemoryBeacon } from "../../src/beacon/MemoryBeacon.js";
 import { PlexusIdentity } from "../../src/identity/PlexusIdentity.js";
+import { createPlexusUser } from "../../src/identity/user.js";
 import { Plexus } from "../../src/Plexus.js";
 import { WebRtcTransport } from "../../src/transport/WebRtcTransport.js";
 import { connectedIds, waitFor } from "../helpers.js";
@@ -15,15 +16,17 @@ describe("WebRtcTransport (node-datachannel)", () => {
       RTCPeerConnection: RTCPeerConnection as unknown as typeof globalThis.RTCPeerConnection,
       iceGatheringTimeoutMs: 2_000,
     });
-  const create = async (userId: string) =>
-    new Plexus({
-      identity: await PlexusIdentity.generate(),
-      userId,
+  const create = async (name: string) => {
+    const identity = await PlexusIdentity.generate();
+    return new Plexus({
+      identity,
+      user: await createPlexusUser(identity, identity, { name }),
       beacon,
       transport: transport(),
       discoveryIntervalMs: 50,
       signalPollIntervalMs: 20,
     });
+  };
   let a: Plexus;
   let b: Plexus;
 

@@ -76,7 +76,8 @@ npm run dev -w demo
 
 Open the URL in **multiple tabs or browsers on the same machine** and click "Rejoindre la constellation" in each. The nodes will discover each other via the local lobby and connect peer-to-peer via WebRTC.
 
-Add `?maxDirect=2` to the URL to cap direct links: with four tabs, the nodes form a ring and each
+Tabs of the same browser share one user key: each tab is a node of the same user, and renaming
+publishes a new signed profile to the mesh. Add `?maxDirect=2` to the URL to cap direct links: with four tabs, the nodes form a ring and each
 one reaches the opposite node through a relay (`relayé`, `via …`).
 
 > The local lobby uses `HttpBeacon` — no encryption, no credentials. It is meant for local development only.
@@ -97,6 +98,7 @@ one reaches the opposite node through a relay (`relayé`, `via …`).
 | Signed end-to-end acknowledgements, neighbour reputation (black-hole defence)              | ⏳ planned |
 | One gateway per browser (tab election)                                                     | ⏳ planned |
 | Cryptographic identity (`nodeId` = public key fingerprint), signed presence and signalling | ✅         |
+| Users: `userId` = user key fingerprint, certified nodes, signed public profile             | ✅         |
 | Application-level encryption for multi-hop messages (direct links are DTLS-encrypted)      | ⏳ planned |
 
 ### Install
@@ -112,15 +114,25 @@ npm install @efficimo/constellation react
 ### Basic usage
 
 ```typescript
-import { detectIdentityStore, HttpBeacon, loadOrCreateIdentity, Plexus } from "@efficimo/plexus";
+import {
+  createPlexusUser,
+  detectIdentityStore,
+  HttpBeacon,
+  loadOrCreateIdentity,
+  Plexus,
+} from "@efficimo/plexus";
 
-// Load the node identity, or create and store it (see "Identity" below)
-const { store } = await detectIdentityStore();
-const identity = await loadOrCreateIdentity(store);
+// The user's key (shared by their devices) and this node's key (see "Identity" below)
+const userIdentity = await loadOrCreateIdentity(
+  (await detectIdentityStore({ dbName: "plexus-user" })).store,
+  { exportable: true },
+);
+const identity = await loadOrCreateIdentity((await detectIdentityStore()).store);
 
 const node = new Plexus({
   identity,
-  userId: "Architecte-Kaito",
+  // The user certifies this node and signs their public profile
+  user: await createPlexusUser(userIdentity, identity, { name: "Architecte-Kaito" }),
   beacon: new HttpBeacon({ url: "http://localhost:3000" }),
 });
 
@@ -169,15 +181,16 @@ and `via` (the next hop) for the others.
 - Every message is **signed by its original sender**; relays can neither alter it nor speak for
   someone else. A message already seen, or whose timestamp is outside `replayWindowMs` (5 min),
   is rejected. Rejections are reported on `onError`, every dropped message on `onMessageDropped`.
-- `acceptPeer` decides who may open a direct link with the node — the hook for an allow-list:
+- `acceptPeer` decides who may open a direct link with the node — the hook for an allow-list.
+  The candidate carries its verified `userId`, so the list can name users rather than devices:
 
 ```typescript
-const team = new Set(["a1b2c3…", "d4e5f6…"]); // nodeIds of trusted keys
+const team = new Set(["a1b2c3…", "d4e5f6…"]); // userIds of trusted users
 const node = new Plexus({
   identity,
-  userId,
+  user,
   beacon,
-  acceptPeer: ({ nodeId }) => team.has(nodeId),
+  acceptPeer: ({ userId }) => team.has(userId),
 });
 ```
 
@@ -186,9 +199,44 @@ A relay can still lie about distances or silently drop what it relays; see
 
 ### Identity
 
-Each node owns one P-256 key pair, used both to sign (ECDSA) and to agree on shared secrets (ECDH).
-Its `nodeId` is the SHA-256 fingerprint of the public key, so it cannot be claimed without the
-private key. Presence entries and WebRTC signalling messages are signed; signalling signatures cover
+#### Users and nodes
+
+A **user** owns a key pair; their `userId` is its fingerprint. Each of their **nodes** (a tab, a
+device) has its own key pair and a **certificate** signed by the user key: "this node is mine".
+The user key also signs a **profile**: free JSON metadata (`name`, avatar, role…, up to 2 KB).
+Anyone can read a profile; nobody can forge one, nor claim someone else's `userId`.
+
+```typescript
+import { createPlexusUser, signProfile } from "@efficimo/plexus";
+
+const user = await createPlexusUser(userIdentity, nodeIdentity, { name: "Kaito" });
+const node = new Plexus({ identity: nodeIdentity, user, beacon });
+
+// Later: publish new metadata, without restarting
+await node.updateProfile(await signProfile(userIdentity, { name: "Kaito", status: "away" }));
+
+node.users.subscribe((users) => {
+  for (const { userId, metadata, nodeIds } of Object.values(users)) {
+    console.log(metadata.name, userId, `${nodeIds.length} node(s)`);
+  }
+});
+node.onMessageReceived.subscribe(({ user, body }) => console.log(user?.metadata.name, body));
+```
+
+Certificates and profiles travel in presence entries, signalling and route adverts, and are
+verified on arrival; `node.nodes` gives each node's `userId` and `metadata`, the most recent
+profile winning. No need for several devices? Use the same identity for both:
+`createPlexusUser(identity, identity, metadata)` (then `userId === nodeId`).
+
+The user key is the one to back up (see below); a node key can stay non-exportable and be
+re-created, then certified again. A certificate cannot be revoked yet: a lost device stays
+certified until the user key is replaced.
+
+#### Keys and storage
+
+Each key is one P-256 key pair, used both to sign (ECDSA) and to agree on shared secrets (ECDH).
+A node's `nodeId` (or a user's `userId`) is the SHA-256 fingerprint of the public key, so it cannot
+be claimed without the private key. Presence entries and WebRTC signalling messages are signed; signalling signatures cover
 the SDP, hence the DTLS fingerprint, so a malicious lobby cannot sit between two nodes.
 
 Private keys are imported **non-extractable**: scripts can use them, never read them.
@@ -277,15 +325,16 @@ import {
   MemoryTransport,
   Plexus,
   PlexusIdentity,
+  createPlexusUser,
 } from "@efficimo/plexus";
 
 const beacon = new MemoryBeacon();
 const network = new MemoryNetwork();
-const create = async (userId: string) => {
+const create = async (name: string) => {
   const identity = await PlexusIdentity.generate();
   return new Plexus({
     identity,
-    userId,
+    user: await createPlexusUser(identity, identity, { name }),
     beacon,
     transport: new MemoryTransport(network, identity.nodeId),
   });

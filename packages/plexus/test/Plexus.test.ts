@@ -8,6 +8,7 @@ import {
 } from "../src/errors.js";
 import { canonicalBytes } from "../src/identity/encoding.js";
 import { PlexusIdentity } from "../src/identity/PlexusIdentity.js";
+import { createPlexusUser } from "../src/identity/user.js";
 import type { Plexus } from "../src/Plexus.js";
 import { connectedIds, crash, memoryMesh, waitFor } from "./helpers.js";
 
@@ -30,7 +31,8 @@ describe("Plexus (lobby et transport en mémoire)", () => {
     await waitFor(() => connectedIds(a).length === 1 && connectedIds(b).length === 1);
     assert.deepEqual(connectedIds(a), [b.nodeId]);
     assert.deepEqual(connectedIds(b), [a.nodeId]);
-    assert.deepEqual(connected, ["user-a"]);
+    assert.deepEqual(connected, [a.userId]);
+    assert.equal(b.nodes.getValue()[a.nodeId].metadata.name, "user-a");
     assert.deepEqual(a.nodes.getValue()[b.nodeId].publicKey, b.identity.publicKey);
     assert.equal(a.capacity.getValue().freeSlots, 7);
   });
@@ -186,7 +188,7 @@ describe("Plexus — authentification", () => {
     const entry = {
       nodeId: "f".repeat(32),
       instanceId: "i",
-      userId: "usurpateur",
+      user: await createPlexusUser(attacker, attacker, { name: "usurpateur" }),
       freeSlots: 8,
       publishedAt: Date.now(),
     };
@@ -198,7 +200,8 @@ describe("Plexus — authentification", () => {
           "plexus-presence",
           entry.nodeId,
           entry.instanceId,
-          entry.userId,
+          entry.user.certificate.signature,
+          entry.user.profile.signature,
           entry.freeSlots,
           entry.publishedAt,
         ]),
@@ -223,7 +226,7 @@ describe("Plexus — authentification", () => {
     await mesh.beacon.signal({
       from: victim.nodeId,
       fromInstanceId: "i",
-      fromUserId: "victime",
+      fromUser: await createPlexusUser(attacker, victim.nodeId, { name: "victime" }),
       to: a.nodeId,
       sessionId: "s",
       kind: "offer",

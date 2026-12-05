@@ -4,8 +4,11 @@ import { after, before, describe, it } from "node:test";
 import { createLobbyServer } from "@efficimo/plexus-local-lobby";
 import { HttpBeacon } from "../../src/beacon/HttpBeacon.js";
 import { PlexusBeaconError } from "../../src/errors.js";
+import type { PlexusUser } from "../../src/identity/user.js";
 
 const key = { kty: "EC" as const, crv: "P-256" as const, x: "x", y: "y" };
+/** Opaque pour le lobby : seuls les nœuds vérifient l'utilisateur. */
+const user = {} as PlexusUser;
 
 describe("HttpBeacon contre le lobby local", () => {
   const server = createLobbyServer();
@@ -24,7 +27,7 @@ describe("HttpBeacon contre le lobby local", () => {
     const entry = {
       nodeId: "a",
       instanceId: "i",
-      userId: "A",
+      user,
       freeSlots: 3,
       publishedAt: 1,
       publicKey: key,
@@ -40,7 +43,7 @@ describe("HttpBeacon contre le lobby local", () => {
     const message = {
       from: "a",
       fromInstanceId: "i",
-      fromUserId: "A",
+      fromUser: user,
       to: "b/c",
       sessionId: "s1",
       kind: "offer" as const,
@@ -61,7 +64,7 @@ describe("HttpBeacon contre le lobby local", () => {
       beacon.announce({
         nodeId: "",
         instanceId: "i",
-        userId: "A",
+        user,
         freeSlots: 1,
         publishedAt: 0,
         publicKey: key,

@@ -30,4 +30,5 @@ export type {
   PlexusConfig,
   PlexusEnvelope,
   Stamps,
+  UserEntry,
 } from "./types.js";

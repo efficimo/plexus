@@ -1,18 +1,23 @@
 import { ConstellationGraph, MessageLog } from "@efficimo/constellation";
 import {
+  createPlexusUser,
   exportIdentityBackup,
   type IdentityStoreMode,
   importIdentityBackup,
   loadOrCreateIdentity,
   Plexus,
+  type PlexusIdentity,
+  signProfile,
 } from "@efficimo/plexus";
 import { type ChangeEvent, useEffect, useState } from "react";
 import {
   createLocalBeacon,
   detectTabIdentityStore,
+  detectUserIdentityStore,
   downloadJson,
   maxDirectFromUrl,
-  userIdFor,
+  nameFor,
+  rememberName,
 } from "./config.js";
 
 const MODE_LABELS: Record<IdentityStoreMode, string> = {
@@ -23,6 +28,8 @@ const MODE_LABELS: Record<IdentityStoreMode, string> = {
 
 export default function App() {
   const [node, setNode] = useState<Plexus | null>(null);
+  const [user, setUser] = useState<PlexusIdentity | null>(null);
+  const [name, setName] = useState("");
   const [mode, setMode] = useState<IdentityStoreMode | null>(null);
   const [passphrase, setPassphrase] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -52,23 +59,26 @@ export default function App() {
   };
 
   const joinWith = async (importFile?: File) => {
-    const detected = await detectTabIdentityStore(passphrase || undefined);
+    const users = await detectUserIdentityStore(passphrase || undefined);
     if (importFile) {
       if (!passphrase) throw new Error("Saisis la phrase de passe de la sauvegarde");
       const backup = JSON.parse(await importFile.text());
-      await detected.store.save(
-        await importIdentityBackup(backup, passphrase, { exportable: true }),
-      );
+      await users.store.save(await importIdentityBackup(backup, passphrase, { exportable: true }));
     }
-    const identity = await loadOrCreateIdentity(detected.store, { exportable: true });
+    const userIdentity = await loadOrCreateIdentity(users.store, { exportable: true });
+    const nodes = await detectTabIdentityStore(passphrase || undefined);
+    const identity = await loadOrCreateIdentity(nodes.store);
+    const displayName = nameFor(userIdentity.nodeId);
     const n = new Plexus({
       identity,
-      userId: userIdFor(identity.nodeId),
+      user: await createPlexusUser(userIdentity, identity, { name: displayName }),
       beacon: createLocalBeacon(),
       maxDirect: maxDirectFromUrl(),
     });
     await n.join();
-    setMode(detected.mode);
+    setMode(users.mode);
+    setUser(userIdentity);
+    setName(displayName);
     setNode(n);
   };
 
@@ -80,11 +90,19 @@ export default function App() {
 
   const exportIdentity = () =>
     run(async () => {
-      if (!node) return;
+      if (!user) return;
       if (!passphrase) throw new Error("Saisis une phrase de passe pour chiffrer la sauvegarde");
-      const backup = await exportIdentityBackup(node.identity, passphrase);
-      downloadJson(`plexus-identity-${node.nodeId.slice(0, 8)}.json`, backup);
+      const backup = await exportIdentityBackup(user, passphrase);
+      downloadJson(`plexus-user-${user.nodeId.slice(0, 8)}.json`, backup);
       setStatus("Sauvegarde téléchargée");
+    });
+
+  const rename = () =>
+    run(async () => {
+      if (!node || !user || !name.trim()) return;
+      await node.updateProfile(await signProfile(user, { name: name.trim() }));
+      rememberName(name.trim());
+      setStatus("Profil signé et publié");
     });
 
   const ping = () =>
@@ -119,8 +137,18 @@ export default function App() {
       <main>
         <h1>Plexus Demo (local)</h1>
         <p>
-          Identité <code>{node.nodeId}</code> — stockage : {mode && MODE_LABELS[mode]} —{" "}
-          {node.identity.exportable ? "exportable" : "non exportable"}
+          Utilisateur <code>{node.userId}</code> — stockage : {mode && MODE_LABELS[mode]} —{" "}
+          {user?.exportable ? "exportable" : "non exportable"}
+          <br />
+          Nœud de cet onglet <code>{node.nodeId}</code>
+        </p>
+        <p>
+          <label>
+            Nom <input value={name} onChange={(event) => setName(event.target.value)} />
+          </label>{" "}
+          <button type="button" onClick={rename}>
+            Publier
+          </button>
         </p>
         <p>
           <button type="button" onClick={ping}>
@@ -134,7 +162,7 @@ export default function App() {
         <p>
           {passphraseField}{" "}
           <button type="button" onClick={exportIdentity}>
-            Exporter l'identité
+            Exporter l'identité utilisateur
           </button>
         </p>
         {error && <p role="alert">{error}</p>}
@@ -163,7 +191,8 @@ export default function App() {
           Rejoindre la constellation
         </button>{" "}
         <label>
-          Importer une identité <input type="file" accept="application/json" onChange={onImport} />
+          Importer une identité utilisateur{" "}
+          <input type="file" accept="application/json" onChange={onImport} />
         </label>
       </p>
     </main>

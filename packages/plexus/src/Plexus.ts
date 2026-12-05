@@ -1,6 +1,7 @@
 import { Observable, ObservableValue } from "@efficimo/observable";
 import type { BeaconProvider, PresenceEntry, SignalMessage } from "./beacon/BeaconProvider.js";
 import {
+  PlexusIdentityError,
   PlexusNoRouteError,
   PlexusRemoteError,
   PlexusStateError,
@@ -8,6 +9,13 @@ import {
 } from "./errors.js";
 import { canonicalBytes } from "./identity/encoding.js";
 import { PlexusIdentity, type PublicKeyJwk } from "./identity/PlexusIdentity.js";
+import {
+  type PlexusUser,
+  summarize,
+  type UserProfile,
+  type UserSummary,
+  UserVerifier,
+} from "./identity/user.js";
 import {
   isEnvelopeShape,
   SeenMessages,
@@ -35,6 +43,7 @@ import type {
   PlexusConfig,
   PlexusEnvelope,
   Stamps,
+  UserEntry,
 } from "./types.js";
 
 const BROADCAST = "broadcast";
@@ -65,7 +74,7 @@ interface PendingConnection {
   sessionId: string;
   instanceId: string;
   publicKey: PublicKeyJwk;
-  userId: string;
+  user: PlexusUser;
   startedAt: number;
   offer?: PendingOffer;
   answer?: PendingAnswer;
@@ -83,7 +92,7 @@ interface Peer {
   link: PeerLink;
   instanceId: string;
   publicKey: PublicKeyJwk;
-  userId: string;
+  user: PlexusUser;
   lastSeen: number;
   unsubscribe(): void;
 }
@@ -97,21 +106,29 @@ interface Peer {
  */
 export class Plexus {
   readonly identity: PlexusIdentity;
-  readonly userId: string;
   /** Renouvelé à chaque instance : distingue un nœud redémarré sous le même `nodeId`. */
   readonly instanceId = crypto.randomUUID();
 
+  /** Nœuds connus, directs ou relayés. */
   readonly nodes: ReadonlyObservableValue<Record<string, NodeEntry>>;
+  /** Utilisateurs connus et leurs nœuds (ce nœud exclu). */
+  readonly users: ReadonlyObservableValue<Record<string, UserEntry>>;
   readonly capacity: ReadonlyObservableValue<Capacity>;
 
   readonly onPeerConnecting: ReadonlyObservable<{ nodeId: string }>;
   readonly onPeerConnected: ReadonlyObservable<{ nodeId: string; userId: string }>;
   /** Un pair direct a été perdu, ou une tentative de connexion a échoué (`reason`). */
   readonly onPeerLost: ReadonlyObservable<{ nodeId: string; reason: string }>;
-  readonly onMessageReceived: ReadonlyObservable<{ stamps: Stamps; body: unknown }>;
+  /** `user` : utilisateur vérifié de l'émetteur, s'il est connu (jamais lu dans le message). */
+  readonly onMessageReceived: ReadonlyObservable<{
+    stamps: Stamps;
+    body: unknown;
+    user?: UserSummary;
+  }>;
   readonly onRequest: ReadonlyObservable<{
     stamps: Stamps;
     body: unknown;
+    user?: UserSummary;
     reply(body: unknown): void;
     fail(payload: unknown): void;
   }>;
@@ -139,7 +156,9 @@ export class Plexus {
   /** Dernière signature de présence vérifiée par nœud, pour ne pas revérifier à chaque tour. */
   private readonly verifiedPresence = new Map<string, string>();
   private readonly router: Router;
-  private readonly adverts = new AdvertVerifier();
+  private readonly userVerifier = new UserVerifier();
+  private readonly adverts = new AdvertVerifier(this.userVerifier);
+  private currentUser: PlexusUser;
   private readonly pending = new PendingQueue();
   private readonly seen = new SeenMessages();
   private readonly senderKeys = new SenderKeys();
@@ -151,14 +170,20 @@ export class Plexus {
   private joined = false;
 
   private readonly nodes$ = new ObservableValue<Record<string, NodeEntry>>({});
+  private readonly users$ = new ObservableValue<Record<string, UserEntry>>({});
   private readonly capacity$: ObservableValue<Capacity>;
   private readonly peerConnecting$ = new Observable<{ nodeId: string }>();
   private readonly peerConnected$ = new Observable<{ nodeId: string; userId: string }>();
   private readonly peerLost$ = new Observable<{ nodeId: string; reason: string }>();
-  private readonly messageReceived$ = new Observable<{ stamps: Stamps; body: unknown }>();
+  private readonly messageReceived$ = new Observable<{
+    stamps: Stamps;
+    body: unknown;
+    user?: UserSummary;
+  }>();
   private readonly request$ = new Observable<{
     stamps: Stamps;
     body: unknown;
+    user?: UserSummary;
     reply(body: unknown): void;
     fail(payload: unknown): void;
   }>();
@@ -179,7 +204,10 @@ export class Plexus {
       throw new TypeError("identity must be a PlexusIdentity");
     }
     this.identity = config.identity;
-    this.userId = config.userId;
+    if (config.user?.certificate?.nodeId !== this.identity.nodeId) {
+      throw new TypeError("user.certificate must certify this node (createPlexusUser)");
+    }
+    this.currentUser = config.user;
     this.beacon = config.beacon;
     this.transport = config.transport ?? new WebRtcTransport({ iceServers: config.iceServers });
     this.config = {
@@ -203,6 +231,7 @@ export class Plexus {
     });
 
     this.nodes = this.nodes$;
+    this.users = this.users$;
     this.capacity = this.capacity$;
     this.onPeerConnecting = this.peerConnecting$;
     this.onPeerConnected = this.peerConnected$;
@@ -225,6 +254,32 @@ export class Plexus {
     return this.identity.nodeId;
   }
 
+  /** Utilisateur du nœud : empreinte de la clé utilisateur. */
+  get userId(): string {
+    return this.currentUser.certificate.userId;
+  }
+
+  get user(): PlexusUser {
+    return this.currentUser;
+  }
+
+  /**
+   * Publie un nouveau profil, signé par la clé de l'utilisateur (`signProfile`). Il remplace
+   * l'ancien chez les autres nœuds par la présence et les annonces de route.
+   */
+  async updateProfile(profile: UserProfile): Promise<void> {
+    const user = { certificate: this.currentUser.certificate, profile };
+    if (!(await this.userVerifier.verify(user, this.nodeId))) {
+      throw new PlexusIdentityError("The profile is not signed by this node's user");
+    }
+    if (profile.issuedAt < this.currentUser.profile.issuedAt) {
+      throw new PlexusIdentityError("The profile is older than the current one");
+    }
+    this.currentUser = user;
+    if (!this.joined) return;
+    await Promise.all([this.announce(), this.advertise()]);
+  }
+
   get isJoined(): boolean {
     return this.joined;
   }
@@ -232,6 +287,9 @@ export class Plexus {
   /** Publie le nœud dans le lobby et commence à se connecter aux autres. */
   async join(): Promise<void> {
     if (this.joined) return;
+    if (!(await this.userVerifier.verify(this.currentUser, this.nodeId))) {
+      throw new PlexusIdentityError("Invalid user certificate or profile for this node");
+    }
     await this.announce();
     this.joined = true;
     this.scheduler.start();
@@ -337,7 +395,7 @@ export class Plexus {
     const entry = {
       nodeId: this.nodeId,
       instanceId: this.instanceId,
-      userId: this.userId,
+      user: this.currentUser,
       freeSlots: this.freeSlots(),
       publishedAt: Date.now(),
     };
@@ -354,6 +412,7 @@ export class Plexus {
     const valid =
       typeof entry.signature === "string" &&
       (await PlexusIdentity.nodeIdOf(entry.publicKey).catch(() => null)) === entry.nodeId &&
+      (await this.userVerifier.verify(entry.user, entry.nodeId)) &&
       (await PlexusIdentity.verify(entry.publicKey, presenceBytes(entry), entry.signature));
     if (valid) this.verifiedPresence.set(entry.nodeId, entry.signature);
     return valid;
@@ -374,26 +433,24 @@ export class Plexus {
       if (this.peers.has(id) || this.connecting.has(id)) continue;
       if (!(this.nodeId < id) || entry.freeSlots <= 0) continue;
       if ((this.retryAfter.get(id) ?? 0) > now) continue;
-      if (!(await this.accepts({ nodeId: id, userId: entry.userId, publicKey: entry.publicKey }))) {
-        continue;
-      }
+      if (!(await this.accepts(candidateOf(id, entry.publicKey, entry.user)))) continue;
       // L'application a pu répondre de façon asynchrone : l'état a pu changer entre-temps.
       if (this.peers.has(id) || this.connecting.has(id) || this.freeSlots() === 0) continue;
-      void this.initiate(id, entry.instanceId, entry.userId, entry.publicKey);
+      void this.initiate(id, entry.instanceId, entry.user, entry.publicKey);
     }
   }
 
   private async initiate(
     remoteId: string,
     instanceId: string,
-    userId: string,
+    user: PlexusUser,
     publicKey: PublicKeyJwk,
   ): Promise<void> {
     const sessionId = crypto.randomUUID();
     this.startConnecting(remoteId, {
       sessionId,
       instanceId,
-      userId,
+      user,
       publicKey,
       startedAt: Date.now(),
     });
@@ -416,7 +473,10 @@ export class Plexus {
     const messages = await this.beacon.drainSignals(this.nodeId);
     for (const message of messages) {
       if (message.to !== this.nodeId || message.from === this.nodeId) continue;
-      if (!(await isAuthenticSignal(message))) {
+      if (
+        !(await isAuthenticSignal(message)) ||
+        !(await this.userVerifier.verify(message.fromUser, message.from))
+      ) {
         this.error$.next({
           context: "signal",
           error: new Error(`Rejected unauthenticated signal claiming to come from ${message.from}`),
@@ -432,7 +492,7 @@ export class Plexus {
   private async handleOffer(message: SignalMessage): Promise<void> {
     const { from, sessionId } = message;
     if (!message.sdp) return;
-    const candidate = { nodeId: from, userId: message.fromUserId, publicKey: message.publicKey };
+    const candidate = candidateOf(from, message.publicKey, message.fromUser);
     if (!(await this.accepts(candidate))) {
       await this.beacon.signal(await this.signalTo(from, sessionId, "reject"));
       return;
@@ -447,7 +507,7 @@ export class Plexus {
     this.startConnecting(from, {
       sessionId,
       instanceId: message.fromInstanceId,
-      userId: message.fromUserId,
+      user: message.fromUser,
       publicKey: message.publicKey,
       startedAt: Date.now(),
     });
@@ -501,7 +561,7 @@ export class Plexus {
     const unsigned = {
       from: this.nodeId,
       fromInstanceId: this.instanceId,
-      fromUserId: this.userId,
+      fromUser: this.currentUser,
       to,
       sessionId,
       kind,
@@ -578,14 +638,14 @@ export class Plexus {
       link,
       instanceId: pending.instanceId,
       publicKey: pending.publicKey,
-      userId: pending.userId,
+      user: pending.user,
       lastSeen: Date.now(),
       unsubscribe: () => {
         messages.unsubscribe();
         closes.unsubscribe();
       },
     });
-    this.peerConnected$.next({ nodeId, userId: pending.userId });
+    this.peerConnected$.next({ nodeId, userId: pending.user.certificate.userId });
     this.publishState();
     this.flushPending(nodeId);
     void this.greet(nodeId).catch((error) => this.error$.next({ context: "routes", error }));
@@ -601,42 +661,114 @@ export class Plexus {
     this.publishState();
   }
 
+  /**
+   * Utilisateur d'un nœud : celui du lien direct ou de l'annonce de route, le profil le plus
+   * récent l'emportant. Tous ont été vérifiés à leur arrivée.
+   */
+  private userOf(nodeId: string): PlexusUser | undefined {
+    const candidates = [
+      this.connecting.get(nodeId)?.user,
+      this.peers.get(nodeId)?.user,
+      this.router.get(nodeId)?.advert.user,
+    ].filter((user): user is PlexusUser => user !== undefined);
+    return candidates.reduce<PlexusUser | undefined>(
+      (best, user) => (!best || user.profile.issuedAt > best.profile.issuedAt ? user : best),
+      undefined,
+    );
+  }
+
+  /**
+   * Profil le plus récent de chaque utilisateur connu. Le profil appartient à l'utilisateur, pas
+   * au nœud : tous ses nœuds affichent le plus récent, quel que soit celui qui l'a propagé.
+   */
+  private latestProfiles(): Map<string, UserProfile> {
+    const profiles = new Map<string, UserProfile>();
+    const consider = (user: PlexusUser | undefined) => {
+      if (!user) return;
+      const known = profiles.get(user.certificate.userId);
+      if (!known || user.profile.issuedAt > known.issuedAt) {
+        profiles.set(user.certificate.userId, user.profile);
+      }
+    };
+    consider(this.currentUser);
+    for (const pending of this.connecting.values()) consider(pending.user);
+    for (const peer of this.peers.values()) consider(peer.user);
+    for (const route of this.router.all().values()) consider(route.advert.user);
+    return profiles;
+  }
+
+  /**
+   * Un autre nœud du même utilisateur a publié un profil plus récent : signé par la clé de
+   * l'utilisateur, il vaut aussi pour ce nœud, qui le reprend et le propage.
+   */
+  private adoptProfile(profile: UserProfile | undefined): void {
+    if (!profile || profile.issuedAt <= this.currentUser.profile.issuedAt) return;
+    this.currentUser = { certificate: this.currentUser.certificate, profile };
+    if (!this.joined) return;
+    Promise.all([this.announce(), this.advertise()]).catch((error) =>
+      this.error$.next({ context: "profile", error }),
+    );
+  }
+
   private publishState(): void {
+    const profiles = this.latestProfiles();
+    this.adoptProfile(profiles.get(this.userId));
     const nodes: Record<string, NodeEntry> = {};
-    for (const [nodeId, pending] of this.connecting) {
-      nodes[nodeId] = {
+    const entry = (
+      nodeId: string,
+      publicKey: PublicKeyJwk,
+      fields: Pick<NodeEntry, "distance" | "state" | "lastSeen" | "via">,
+    ): NodeEntry => {
+      const { userId } = (this.userOf(nodeId) as PlexusUser).certificate;
+      return {
         nodeId,
-        userId: pending.userId,
+        userId,
+        metadata: (profiles.get(userId) as UserProfile).metadata,
+        publicKey,
+        ...fields,
+      };
+    };
+    for (const [nodeId, pending] of this.connecting) {
+      nodes[nodeId] = entry(nodeId, pending.publicKey, {
         distance: 1,
         state: "connecting",
         lastSeen: pending.startedAt,
-        publicKey: pending.publicKey,
-      };
+      });
     }
     for (const [nodeId, peer] of this.peers) {
-      nodes[nodeId] = {
-        nodeId,
-        userId: peer.userId,
+      nodes[nodeId] = entry(nodeId, peer.publicKey, {
         distance: 1,
         state: "connected",
         lastSeen: peer.lastSeen,
-        publicKey: peer.publicKey,
-      };
+      });
     }
     for (const [nodeId, route] of this.router.all()) {
       if (nodes[nodeId]) continue;
-      nodes[nodeId] = {
-        nodeId,
-        userId: route.advert.userId,
+      nodes[nodeId] = entry(nodeId, route.advert.publicKey, {
         distance: route.distance,
         state: "routed",
         via: route.nextHop,
         lastSeen: route.updatedAt,
-        publicKey: route.advert.publicKey,
-      };
+      });
     }
     this.nodes$.next(nodes);
+    this.users$.next(this.groupUsers(nodes));
     this.capacity$.next({ maxDirect: this.config.maxDirect, freeSlots: this.freeSlots() });
+  }
+
+  private groupUsers(nodes: Record<string, NodeEntry>): Record<string, UserEntry> {
+    const users: Record<string, UserEntry> = {};
+    for (const nodeId of Object.keys(nodes).sort()) {
+      const { userId, metadata } = nodes[nodeId];
+      const known = users[userId];
+      if (known) {
+        known.nodeIds.push(nodeId);
+        continue;
+      }
+      const { userPublicKey } = (this.userOf(nodeId) as PlexusUser).certificate;
+      users[userId] = { userId, publicKey: userPublicKey, metadata, nodeIds: [nodeId] };
+    }
+    return users;
   }
 
   // --- Routage ---
@@ -644,7 +776,7 @@ export class Plexus {
   private nextAdvert(): Promise<RouteAdvert> {
     // Croissant même d'un redémarrage à l'autre : les voisins oublient vite l'ancienne instance.
     this.seq = Math.max(this.seq + 1, Date.now());
-    return createAdvert(this.identity, this.userId, this.seq);
+    return createAdvert(this.identity, this.currentUser, this.seq);
   }
 
   /** Renouvelle l'annonce du nœud et l'envoie à ses voisins, qui la propagent. */
@@ -916,16 +1048,18 @@ export class Plexus {
 
   private deliver(envelope: PlexusEnvelope): void {
     const { stamps, body } = envelope;
+    const sender = this.userOf(stamps.from);
+    const user = sender && summarize(sender);
     if (stamps.replyTo) {
       this.handleResponse(stamps, body);
     } else if (stamps.requestId) {
-      this.handleRequest(stamps, body);
+      this.handleRequest(stamps, body, user);
     } else {
-      this.messageReceived$.next({ stamps, body });
+      this.messageReceived$.next({ stamps, body, user });
     }
   }
 
-  private handleRequest(stamps: Stamps, body: unknown): void {
+  private handleRequest(stamps: Stamps, body: unknown, user: UserSummary | undefined): void {
     const requestId = stamps.requestId as string;
     let answered = false;
     const respond = (responseBody: unknown, error: boolean) => {
@@ -941,6 +1075,7 @@ export class Plexus {
     this.request$.next({
       stamps,
       body,
+      user,
       reply: (responseBody) => respond(responseBody, false),
       fail: (payload) => respond(payload, true),
     });
@@ -974,7 +1109,8 @@ function presenceBytes(entry: UnsignedPresence): Uint8Array<ArrayBuffer> {
     "plexus-presence",
     entry.nodeId,
     entry.instanceId,
-    entry.userId,
+    entry.user?.certificate?.signature ?? "",
+    entry.user?.profile?.signature ?? "",
     entry.freeSlots,
     entry.publishedAt,
   ]);
@@ -985,13 +1121,18 @@ function signalBytes(message: UnsignedSignal): Uint8Array<ArrayBuffer> {
     "plexus-signal",
     message.from,
     message.fromInstanceId,
-    message.fromUserId,
+    message.fromUser?.certificate?.signature ?? "",
+    message.fromUser?.profile?.signature ?? "",
     message.to,
     message.sessionId,
     message.kind,
     message.sdp ?? "",
     message.sentAt,
   ]);
+}
+
+function candidateOf(nodeId: string, publicKey: PublicKeyJwk, user: PlexusUser): PeerCandidate {
+  return { nodeId, publicKey, ...summarize(user) };
 }
 
 function isControlFrame(value: unknown): value is ControlFrame {
