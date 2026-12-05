@@ -39,8 +39,8 @@
   ],
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
-    "typecheck": "tsc --noEmit",
-    "test": "tsc -p tsconfig.test.json && node --test '.test-out/test/**/*.test.js'",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.test.json",
+    "test": "node --import tsx --conditions=@efficimo/source --test 'test/**/*.test.ts'",
     "prepublishOnly": "npm run build && npm run typecheck"
   },
   "peerDependencies": {
@@ -49,7 +49,10 @@
   "devDependencies": {
     "@efficimo/observable": "^0.7.0",
     "@types/node": "^22.0.0",
-    "typescript": "^5.9.0"
+    "typescript": "^5.9.0",
+    "@efficimo/plexus-local-lobby": "*",
+    "node-datachannel": "^0.33.7",
+    "tsx": "^4.0.0"
   },
   "sideEffects": false
 }

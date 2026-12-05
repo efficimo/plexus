@@ -1,23 +1,31 @@
-export type { BeaconEntry, BeaconProvider } from "./beacon/BeaconProvider.js";
+export type { BeaconProvider, PresenceEntry, SignalMessage } from "./beacon/BeaconProvider.js";
 export type { HttpBeaconOptions } from "./beacon/HttpBeacon.js";
 export { HttpBeacon } from "./beacon/HttpBeacon.js";
 export { MemoryBeacon } from "./beacon/MemoryBeacon.js";
-export { PlexusRemoteError, PlexusTimeoutError } from "./errors.js";
+export {
+  PlexusBeaconError,
+  PlexusNoRouteError,
+  PlexusRemoteError,
+  PlexusStateError,
+  PlexusTimeoutError,
+} from "./errors.js";
+export type { ReadonlyObservable, ReadonlyObservableValue } from "./observable.js";
 export { Plexus } from "./Plexus.js";
+export { MemoryNetwork, MemoryTransport } from "./transport/MemoryTransport.js";
 export type {
-  DirectConnection,
-  DirectNodeState,
-  DropReason,
-  HookFn,
-  HookName,
-  IndirectConnection,
-  IndirectNodeState,
+  PeerLink,
+  PeerTransport,
+  PendingAnswer,
+  PendingOffer,
+} from "./transport/PeerTransport.js";
+export type { WebRtcTransportOptions } from "./transport/WebRtcTransport.js";
+export { WebRtcTransport } from "./transport/WebRtcTransport.js";
+export type {
+  Capacity,
   NodeEntry,
   NodeIdentity,
-  NodeState,
-  PendingMessage,
+  PeerState,
   PlexusConfig,
   PlexusEnvelope,
-  RoutingEntry,
   Stamps,
 } from "./types.js";

@@ -82,114 +82,90 @@ Open the URL in **multiple tabs or browsers on the same machine** and click "Rej
 
 ## Using the library
 
+### What works today
+
+| Feature                                                                   | Status     |
+| ------------------------------------------------------------------------- | ---------- |
+| Discovery through a lobby (`BeaconProvider`), addressed WebRTC signalling | ✅         |
+| Direct WebRTC connections, reconnection of a restarted peer               | ✅         |
+| `send` / `broadcast` / `request` between **direct** peers                 | ✅         |
+| Multi-hop routing (distance-vector)                                       | ⏳ planned |
+| One gateway per browser (tab election)                                    | ⏳ planned |
+| End-to-end encryption                                                     | ⏳ planned |
+
 ### Install
 
-Both packages must be installed. `@efficimo/observable` is a peer dependency of `@efficimo/plexus`:
+`@efficimo/observable` is a peer dependency of `@efficimo/plexus`:
 
 ```bash
 npm install @efficimo/plexus @efficimo/observable
-```
-
-For the React visualisation components, also install `@efficimo/constellation`:
-
-```bash
-npm install @efficimo/constellation
-# react and @efficimo/plexus are peer dependencies — install them if not already present
-npm install react react-dom @efficimo/plexus @efficimo/observable
+# React components (optional)
+npm install @efficimo/constellation react
 ```
 
 ### Basic usage
 
 ```typescript
-import { Plexus, HttpBeacon } from "@efficimo/plexus";
-
-// Generate or restore a persistent node identity
-const nodeId =
-  localStorage.getItem("plexus:nodeId") ??
-  Array.from(crypto.getRandomValues(new Uint8Array(8)))
-    .map((b) => b.toString(16).padStart(2, "0"))
-    .join("");
-localStorage.setItem("plexus:nodeId", nodeId);
+import { HttpBeacon, Plexus } from "@efficimo/plexus";
 
 const node = new Plexus({
-  identity: { nodeId, userId: "Architecte-Kaito" },
+  identity: { nodeId: "a1b2c3d4", userId: "Architecte-Kaito" },
   beacon: new HttpBeacon({ url: "http://localhost:3000" }),
 });
 
-// Subscribe to reactive state
-node.nodes.subscribe((nodes) => console.log("Nœuds connus :", Object.keys(nodes)));
-node.capacity.subscribe(({ freeSlots }) => console.log("Slots libres :", freeSlots));
+// Reactive state — `subscribe` emits the current value immediately
+node.nodes.subscribe((nodes) => console.log("Pairs :", Object.keys(nodes)));
+node.capacity.subscribe(({ freeSlots, maxDirect }) => console.log(`${freeSlots}/${maxDirect}`));
 
-// Subscribe to events
-node.onPeerConnected.subscribe(({ nodeId, local }) =>
-  console.log(`Pair connecté : ${nodeId} (${local ? "local" : "distant"})`),
-);
-node.onMessageReceived.subscribe(({ stamps, body }) =>
-  console.log(`Message reçu de ${stamps.from} :`, body),
-);
+// Events
+node.onPeerConnected.subscribe(({ nodeId, userId }) => console.log(`+ ${userId} (${nodeId})`));
+node.onPeerLost.subscribe(({ nodeId, reason }) => console.log(`- ${nodeId} : ${reason}`));
+node.onMessageReceived.subscribe(({ stamps, body }) => console.log(stamps.from, stamps.type, body));
+node.onError.subscribe(({ context, error }) => console.warn(context, error));
 
-// Join the network
 await node.join();
 
-// Send a message
-await node.send({ to: "nodeId-Bob", type: "HELLO", body: { text: "Salut !" } });
+// To a direct peer — throws PlexusNoRouteError if it is not connected
+await node.send({ to: "e5f6a7b8", type: "HELLO", body: { text: "Salut !" } });
 
-// Broadcast to all nodes
+// To every direct peer — returns how many were reached
 await node.broadcast({ type: "SYNC", body: {} });
 
-// Request/response RPC
-const result = await node.request({
-  to: "nodeId-Bob",
-  type: "FETCH_DATA",
-  body: { id: 42 },
-  timeout: 5_000,
+// Request / response
+node.onRequest.subscribe(({ stamps, body, reply, fail }) => {
+  if (stamps.type === "FETCH_DATA") reply({ data: "..." });
+  else fail({ error: "unknown request" }); // rejects with PlexusRemoteError on the caller side
 });
+const result = await node.request({ to: "e5f6a7b8", type: "FETCH_DATA", body: { id: 42 } });
 
-// Answer requests
-node.onRequest.subscribe(({ stamps, body, reply }) => {
-  if (stamps.type === "FETCH_DATA") {
-    reply({ data: "..." });
-  }
-});
-
-// Leave cleanly
 await node.leave();
 ```
 
-### With the local lobby (development)
-
-```typescript
-import { HttpBeacon } from "@efficimo/plexus";
-
-const beacon = new HttpBeacon({ url: "http://localhost:3000" });
-// then: new Plexus({ identity, beacon, ... })
-```
+The `nodeId` should be stable for a given user/browser (store it in `localStorage`). A node that
+comes back with the same `nodeId` (reloaded tab) replaces its previous connection automatically.
 
 ### Custom BeaconProvider
 
-Implement the `BeaconProvider` interface to use any shared storage as a lobby:
+The lobby only bootstraps the mesh: presence of the nodes, and a mailbox for WebRTC signalling.
 
 ```typescript
-import type { BeaconProvider, BeaconEntry } from "@efficimo/plexus";
+import type { BeaconProvider, PresenceEntry, SignalMessage } from "@efficimo/plexus";
 
-class MyCustomBeacon implements BeaconProvider {
-  async publish(entry: BeaconEntry) {
-    /* ... */
+class MyBeacon implements BeaconProvider {
+  async announce(entry: PresenceEntry) {
+    /* publish or refresh; expire stale entries */
   }
   async withdraw(nodeId: string) {
     /* ... */
   }
-  async list() {
+  async list(): Promise<PresenceEntry[]> {
     return [];
   }
-  async reply(targetNodeId, sdpAnswer) {
-    /* ... */
+  async signal(message: SignalMessage) {
+    /* store in the inbox of message.to */
   }
-  async readReplies(nodeId) {
-    return [];
-  }
-  async clearReplies(nodeId) {
-    /* ... */
+  async drainSignals(nodeId: string): Promise<SignalMessage[]> {
+    return []; /* read AND delete */
   }
 }
 ```
@@ -197,15 +173,9 @@ class MyCustomBeacon implements BeaconProvider {
 ### React visualisation
 
 ```tsx
-import { Plexus } from "@efficimo/plexus";
-import { ConstellationGraph, MessageLog } from "@efficimo/constellation";
+import { ConstellationGraph, MessageLog, useCapacity, useNodes } from "@efficimo/constellation";
 
-const node = new Plexus({
-  /* ... */
-});
-await node.join();
-
-function App() {
+function App({ node }) {
   return (
     <>
       <ConstellationGraph node={node} />
@@ -213,42 +183,40 @@ function App() {
     </>
   );
 }
-```
-
-Individual hooks are also exported if you build your own UI:
-
-```tsx
-import { useNodes, useCapacity, useGatewayState } from "@efficimo/constellation";
 
 function MeshStatus({ node }) {
   const nodes = useNodes(node);
-  const capacity = useCapacity(node);
-  const gateway = useGatewayState(node);
-
+  const { freeSlots } = useCapacity(node);
   return (
     <p>
-      {Object.keys(nodes).length} nœuds —{capacity.freeSlots} slots libres —
-      {gateway.isGateway ? "Gateway" : "Satellite"}
+      {Object.keys(nodes).length} pairs — {freeSlots} slots libres
     </p>
   );
 }
 ```
 
-### Testing with MemoryBeacon
+### Testing without network
 
-`MemoryBeacon` ships with the library. Use it in unit tests to avoid any network dependency:
+`MemoryBeacon` and `MemoryTransport` run a whole mesh in memory:
 
 ```typescript
-import { Plexus, MemoryBeacon } from "@efficimo/plexus";
+import { MemoryBeacon, MemoryNetwork, MemoryTransport, Plexus } from "@efficimo/plexus";
 
-const shared = new MemoryBeacon(); // one shared instance acts as the lobby
+const beacon = new MemoryBeacon();
+const network = new MemoryNetwork();
+const create = (nodeId: string) =>
+  new Plexus({
+    identity: { nodeId, userId: nodeId },
+    beacon,
+    transport: new MemoryTransport(network, nodeId),
+  });
 
-const nodeA = new Plexus({ identity: { nodeId: "a", userId: "A" }, beacon: shared });
-const nodeB = new Plexus({ identity: { nodeId: "b", userId: "B" }, beacon: shared });
-
-await nodeA.join();
-await nodeB.join();
+await create("a").join();
+await create("b").join();
 ```
+
+In Node, real WebRTC works with the `node-datachannel` polyfill:
+`new WebRtcTransport({ RTCPeerConnection })` with `RTCPeerConnection` from `node-datachannel/polyfill`.
 
 ---
 

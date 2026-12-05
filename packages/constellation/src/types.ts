@@ -2,8 +2,6 @@ import type { NodeEntry, Plexus } from "@efficimo/plexus";
 
 export interface ConstellationGraphProps {
   node: Plexus;
-  width?: number;
-  height?: number;
   className?: string;
 }
 

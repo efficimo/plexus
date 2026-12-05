@@ -19,3 +19,33 @@ export class PlexusRemoteError extends Error {
     this.payload = payload;
   }
 }
+
+/** Aucun lien direct vers le destinataire (le routage multi-sauts n'existe pas encore). */
+export class PlexusNoRouteError extends Error {
+  readonly nodeId: string;
+
+  constructor(nodeId: string) {
+    super(`No route to node ${nodeId}`);
+    this.name = "PlexusNoRouteError";
+    this.nodeId = nodeId;
+  }
+}
+
+/** Le lobby a répondu par une erreur HTTP. */
+export class PlexusBeaconError extends Error {
+  readonly status: number;
+
+  constructor(method: string, path: string, status: number) {
+    super(`Beacon ${method} ${path} failed with HTTP ${status}`);
+    this.name = "PlexusBeaconError";
+    this.status = status;
+  }
+}
+
+/** Opération impossible dans l'état courant du nœud (pas encore rejoint, ou déjà quitté). */
+export class PlexusStateError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "PlexusStateError";
+  }
+}

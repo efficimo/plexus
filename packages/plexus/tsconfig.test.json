@@ -1,12 +1,12 @@
 {
   "extends": "./tsconfig.json",
   "compilerOptions": {
-    "outDir": ".test-out",
     "rootDir": ".",
     "types": ["node"],
-    "declaration": false,
-    "declarationMap": false,
-    "noEmit": false
+    "customConditions": ["@efficimo/source"],
+    "allowImportingTsExtensions": true,
+    "noEmit": true,
+    "skipLibCheck": true
   },
   "include": ["src", "test"]
 }

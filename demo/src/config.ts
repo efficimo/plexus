@@ -7,14 +7,18 @@ export function createLocalBeacon(): BeaconProvider {
   });
 }
 
+/**
+ * Identité par onglet (sessionStorage) : tant que l'élection d'un gateway par navigateur n'existe
+ * pas, chaque onglet est un nœud distinct. Elle survit au rechargement de l'onglet.
+ */
 export function getOrCreateIdentity(): { nodeId: string; userId: string } {
   const nodeId =
-    localStorage.getItem("plexus:nodeId") ??
+    sessionStorage.getItem("plexus:nodeId") ??
     Array.from(crypto.getRandomValues(new Uint8Array(8)))
       .map((b) => b.toString(16).padStart(2, "0"))
       .join("");
-  const userId = localStorage.getItem("plexus:userId") ?? `Architecte-${nodeId.slice(0, 4)}`;
-  localStorage.setItem("plexus:nodeId", nodeId);
-  localStorage.setItem("plexus:userId", userId);
+  const userId = sessionStorage.getItem("plexus:userId") ?? `Architecte-${nodeId.slice(0, 4)}`;
+  sessionStorage.setItem("plexus:nodeId", nodeId);
+  sessionStorage.setItem("plexus:userId", userId);
   return { nodeId, userId };
 }
