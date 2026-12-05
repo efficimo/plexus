@@ -9,6 +9,7 @@ export {
   PlexusStateError,
   PlexusTimeoutError,
 } from "./errors.js";
+export * from "./identity/index.js";
 export type { ReadonlyObservable, ReadonlyObservableValue } from "./observable.js";
 export { Plexus } from "./Plexus.js";
 export { MemoryNetwork, MemoryTransport } from "./transport/MemoryTransport.js";
@@ -23,7 +24,6 @@ export { WebRtcTransport } from "./transport/WebRtcTransport.js";
 export type {
   Capacity,
   NodeEntry,
-  NodeIdentity,
   PeerState,
   PlexusConfig,
   PlexusEnvelope,

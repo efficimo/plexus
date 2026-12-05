@@ -5,6 +5,8 @@ import { createLobbyServer } from "@efficimo/plexus-local-lobby";
 import { HttpBeacon } from "../../src/beacon/HttpBeacon.js";
 import { PlexusBeaconError } from "../../src/errors.js";
 
+const key = { kty: "EC" as const, crv: "P-256" as const, x: "x", y: "y" };
+
 describe("HttpBeacon contre le lobby local", () => {
   const server = createLobbyServer();
   let beacon: HttpBeacon;
@@ -19,7 +21,15 @@ describe("HttpBeacon contre le lobby local", () => {
   after(() => new Promise<void>((resolve) => server.close(() => resolve())));
 
   it("announce, list, withdraw", async () => {
-    const entry = { nodeId: "a", instanceId: "i", userId: "A", freeSlots: 3, publishedAt: 1 };
+    const entry = {
+      nodeId: "a",
+      instanceId: "i",
+      userId: "A",
+      freeSlots: 3,
+      publishedAt: 1,
+      publicKey: key,
+      signature: "s",
+    };
     await beacon.announce(entry);
     assert.deepEqual(await beacon.list(), [entry]);
     await beacon.withdraw("a");
@@ -36,6 +46,8 @@ describe("HttpBeacon contre le lobby local", () => {
       kind: "offer" as const,
       sdp: "v=0",
       sentAt: 1,
+      publicKey: key,
+      signature: "s",
     };
     await beacon.signal(message);
     assert.deepEqual(await beacon.drainSignals("b/c"), [message]);
@@ -46,7 +58,15 @@ describe("HttpBeacon contre le lobby local", () => {
     const invalid = new HttpBeacon({ url: `${url}/nowhere` });
     await assert.rejects(invalid.list(), PlexusBeaconError);
     await assert.rejects(
-      beacon.announce({ nodeId: "", instanceId: "i", userId: "A", freeSlots: 1, publishedAt: 0 }),
+      beacon.announce({
+        nodeId: "",
+        instanceId: "i",
+        userId: "A",
+        freeSlots: 1,
+        publishedAt: 0,
+        publicKey: key,
+        signature: "s",
+      }),
       (error: PlexusBeaconError) => error.status === 400,
     );
   });

@@ -3,7 +3,16 @@ import { describe, it } from "node:test";
 import type { SignalMessage } from "../../src/beacon/BeaconProvider.js";
 import { MemoryBeacon } from "../../src/beacon/MemoryBeacon.js";
 
-const presence = { nodeId: "a", instanceId: "i", userId: "A", freeSlots: 5, publishedAt: 0 };
+const key = { kty: "EC" as const, crv: "P-256" as const, x: "x", y: "y" };
+const presence = {
+  nodeId: "a",
+  instanceId: "i",
+  userId: "A",
+  freeSlots: 5,
+  publishedAt: 0,
+  publicKey: key,
+  signature: "sig",
+};
 const signal = (to: string): SignalMessage => ({
   from: "a",
   fromInstanceId: "i",
@@ -13,6 +22,8 @@ const signal = (to: string): SignalMessage => ({
   kind: "offer",
   sdp: "v=0",
   sentAt: 0,
+  publicKey: key,
+  signature: "sig",
 });
 
 describe("MemoryBeacon", () => {

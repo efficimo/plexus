@@ -12,7 +12,7 @@ export function ConstellationGraph({ node, className }: ConstellationGraphProps)
     <section className={className}>
       <header>
         <span>
-          {node.identity.userId} (<code>{node.nodeId.slice(0, 8)}</code>)
+          {node.userId} (<code>{node.nodeId.slice(0, 8)}</code>)
         </span>{" "}
         —{" "}
         <span>

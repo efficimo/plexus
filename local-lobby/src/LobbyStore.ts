@@ -5,6 +5,9 @@ export interface PresenceEntry {
   userId: string;
   freeSlots: number;
   publishedAt: number;
+  // Clé publique et signature : opaques pour le lobby, vérifiées par les nœuds.
+  publicKey: unknown;
+  signature: string;
 }
 
 export interface SignalMessage {
@@ -16,6 +19,8 @@ export interface SignalMessage {
   kind: "offer" | "answer" | "reject";
   sdp?: string;
   sentAt: number;
+  publicKey: unknown;
+  signature: string;
 }
 
 export interface LobbyStoreOptions {

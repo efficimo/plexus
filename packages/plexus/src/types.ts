@@ -1,10 +1,6 @@
 import type { BeaconProvider } from "./beacon/BeaconProvider.js";
+import type { PlexusIdentity, PublicKeyJwk } from "./identity/PlexusIdentity.js";
 import type { PeerTransport } from "./transport/PeerTransport.js";
-
-export interface NodeIdentity {
-  nodeId: string;
-  userId: string;
-}
 
 /** `connecting` : signalisation en cours ; `connected` : lien direct ouvert. */
 export type PeerState = "connecting" | "connected";
@@ -17,6 +13,8 @@ export interface NodeEntry {
   state: PeerState;
   /** Instant de la dernière activité observée (connexion ou message reçu). */
   lastSeen: number;
+  /** Clé publique vérifiée du pair (son `nodeId` en est l'empreinte). */
+  publicKey: PublicKeyJwk;
 }
 
 export interface Capacity {
@@ -45,7 +43,10 @@ export interface PlexusEnvelope<T extends string = string> {
 }
 
 export interface PlexusConfig {
-  identity: NodeIdentity;
+  /** Identité cryptographique du nœud : son `nodeId` est l'empreinte de sa clé publique. */
+  identity: PlexusIdentity;
+  /** Nom affiché aux autres nœuds (non authentifié au-delà de la signature du nœud). */
+  userId: string;
   beacon: BeaconProvider;
   /** Fabrique de liens directs (défaut : `WebRtcTransport` avec `iceServers`). */
   transport?: PeerTransport;

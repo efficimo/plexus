@@ -1,11 +1,13 @@
 import { Observable, ObservableValue } from "@efficimo/observable";
-import type { BeaconProvider, SignalMessage } from "./beacon/BeaconProvider.js";
+import type { BeaconProvider, PresenceEntry, SignalMessage } from "./beacon/BeaconProvider.js";
 import {
   PlexusNoRouteError,
   PlexusRemoteError,
   PlexusStateError,
   PlexusTimeoutError,
 } from "./errors.js";
+import { canonicalBytes } from "./identity/encoding.js";
+import { PlexusIdentity, type PublicKeyJwk } from "./identity/PlexusIdentity.js";
 import type { ReadonlyObservable, ReadonlyObservableValue } from "./observable.js";
 import { Scheduler } from "./scheduler/Scheduler.js";
 import type {
@@ -15,14 +17,7 @@ import type {
   PendingOffer,
 } from "./transport/PeerTransport.js";
 import { WebRtcTransport } from "./transport/WebRtcTransport.js";
-import type {
-  Capacity,
-  NodeEntry,
-  NodeIdentity,
-  PlexusConfig,
-  PlexusEnvelope,
-  Stamps,
-} from "./types.js";
+import type { Capacity, NodeEntry, PlexusConfig, PlexusEnvelope, Stamps } from "./types.js";
 
 const DEFAULT_MAX_HOPS = 16;
 
@@ -40,6 +35,7 @@ interface ResolvedConfig {
 interface PendingConnection {
   sessionId: string;
   instanceId: string;
+  publicKey: PublicKeyJwk;
   userId: string;
   startedAt: number;
   offer?: PendingOffer;
@@ -56,6 +52,7 @@ interface PendingRequest {
 interface Peer {
   link: PeerLink;
   instanceId: string;
+  publicKey: PublicKeyJwk;
   userId: string;
   lastSeen: number;
   unsubscribe(): void;
@@ -68,7 +65,8 @@ interface Peer {
  * pairs directs. Le routage multi-sauts, le gateway entre onglets et le chiffrement viendront ensuite.
  */
 export class Plexus {
-  readonly identity: NodeIdentity;
+  readonly identity: PlexusIdentity;
+  readonly userId: string;
   /** Renouvelé à chaque instance : distingue un nœud redémarré sous le même `nodeId`. */
   readonly instanceId = crypto.randomUUID();
 
@@ -104,6 +102,8 @@ export class Plexus {
   private readonly connecting = new Map<string, PendingConnection>();
   private readonly retryAfter = new Map<string, number>();
   private readonly pendingRequests = new Map<string, PendingRequest>();
+  /** Dernière signature de présence vérifiée par nœud, pour ne pas revérifier à chaque tour. */
+  private readonly verifiedPresence = new Map<string, string>();
   private joined = false;
 
   private readonly nodes$ = new ObservableValue<Record<string, NodeEntry>>({});
@@ -127,8 +127,11 @@ export class Plexus {
   private readonly error$ = new Observable<{ context: string; error: unknown }>();
 
   constructor(config: PlexusConfig) {
-    if (!config.identity.nodeId) throw new TypeError("identity.nodeId is required");
-    this.identity = { ...config.identity };
+    if (typeof config.identity?.sign !== "function" || !config.identity.nodeId) {
+      throw new TypeError("identity must be a PlexusIdentity");
+    }
+    this.identity = config.identity;
+    this.userId = config.userId;
     this.beacon = config.beacon;
     this.transport = config.transport ?? new WebRtcTransport({ iceServers: config.iceServers });
     this.config = {
@@ -256,13 +259,29 @@ export class Plexus {
   }
 
   private async announce(): Promise<void> {
-    await this.beacon.announce({
+    const entry = {
       nodeId: this.nodeId,
       instanceId: this.instanceId,
-      userId: this.identity.userId,
+      userId: this.userId,
       freeSlots: this.freeSlots(),
       publishedAt: Date.now(),
+    };
+    await this.beacon.announce({
+      ...entry,
+      publicKey: this.identity.publicKey,
+      signature: await this.identity.sign(presenceBytes(entry)),
     });
+  }
+
+  /** Une présence n'est retenue que si elle est signée par la clé dont son `nodeId` est l'empreinte. */
+  private async isAuthentic(entry: PresenceEntry): Promise<boolean> {
+    if (this.verifiedPresence.get(entry.nodeId) === entry.signature) return true;
+    const valid =
+      typeof entry.signature === "string" &&
+      (await PlexusIdentity.nodeIdOf(entry.publicKey).catch(() => null)) === entry.nodeId &&
+      (await PlexusIdentity.verify(entry.publicKey, presenceBytes(entry), entry.signature));
+    if (valid) this.verifiedPresence.set(entry.nodeId, entry.signature);
+    return valid;
   }
 
   /** Propose une connexion aux pairs du lobby. Seul le plus petit `nodeId` d'une paire initie. */
@@ -272,7 +291,7 @@ export class Plexus {
     const now = Date.now();
     for (const entry of entries) {
       const id = entry.nodeId;
-      if (id === this.nodeId) continue;
+      if (id === this.nodeId || !(await this.isAuthentic(entry))) continue;
       // Le pair a redémarré : notre lien vers l'ancienne instance est mort, même s'il paraît ouvert.
       const peer = this.peers.get(id);
       if (peer && peer.instanceId !== entry.instanceId) peer.link.close();
@@ -280,13 +299,24 @@ export class Plexus {
       if (this.peers.has(id) || this.connecting.has(id)) continue;
       if (!(this.nodeId < id) || entry.freeSlots <= 0) continue;
       if ((this.retryAfter.get(id) ?? 0) > now) continue;
-      void this.initiate(id, entry.instanceId, entry.userId);
+      void this.initiate(id, entry.instanceId, entry.userId, entry.publicKey);
     }
   }
 
-  private async initiate(remoteId: string, instanceId: string, userId: string): Promise<void> {
+  private async initiate(
+    remoteId: string,
+    instanceId: string,
+    userId: string,
+    publicKey: PublicKeyJwk,
+  ): Promise<void> {
     const sessionId = crypto.randomUUID();
-    this.startConnecting(remoteId, { sessionId, instanceId, userId, startedAt: Date.now() });
+    this.startConnecting(remoteId, {
+      sessionId,
+      instanceId,
+      userId,
+      publicKey,
+      startedAt: Date.now(),
+    });
     try {
       const offer = await this.transport.createOffer(remoteId);
       const pending = this.connecting.get(remoteId);
@@ -295,7 +325,7 @@ export class Plexus {
         return;
       }
       pending.offer = offer;
-      await this.beacon.signal(this.signalTo(remoteId, sessionId, "offer", offer.sdp));
+      await this.beacon.signal(await this.signalTo(remoteId, sessionId, "offer", offer.sdp));
     } catch (error) {
       this.failConnection(remoteId, sessionId, error);
     }
@@ -306,6 +336,13 @@ export class Plexus {
     const messages = await this.beacon.drainSignals(this.nodeId);
     for (const message of messages) {
       if (message.to !== this.nodeId || message.from === this.nodeId) continue;
+      if (!(await isAuthenticSignal(message))) {
+        this.error$.next({
+          context: "signal",
+          error: new Error(`Rejected unauthenticated signal claiming to come from ${message.from}`),
+        });
+        continue;
+      }
       if (message.kind === "offer") void this.handleOffer(message);
       else if (message.kind === "answer") void this.handleAnswer(message);
       else this.handleReject(message);
@@ -319,13 +356,14 @@ export class Plexus {
     this.peers.get(from)?.link.close();
     if (this.connecting.has(from)) this.abortConnection(from, "superseded");
     if (this.freeSlots() === 0) {
-      await this.beacon.signal(this.signalTo(from, sessionId, "reject"));
+      await this.beacon.signal(await this.signalTo(from, sessionId, "reject"));
       return;
     }
     this.startConnecting(from, {
       sessionId,
       instanceId: message.fromInstanceId,
       userId: message.fromUserId,
+      publicKey: message.publicKey,
       startedAt: Date.now(),
     });
     try {
@@ -336,7 +374,7 @@ export class Plexus {
         return;
       }
       pending.answer = answer;
-      await this.beacon.signal(this.signalTo(from, sessionId, "answer", answer.sdp));
+      await this.beacon.signal(await this.signalTo(from, sessionId, "answer", answer.sdp));
       this.openLink(from, sessionId, await answer.link);
     } catch (error) {
       this.failConnection(from, sessionId, error);
@@ -359,21 +397,26 @@ export class Plexus {
     this.failConnection(message.from, message.sessionId, new Error("rejected"));
   }
 
-  private signalTo(
+  private async signalTo(
     to: string,
     sessionId: string,
     kind: SignalMessage["kind"],
     sdp?: string,
-  ): SignalMessage {
-    return {
+  ): Promise<SignalMessage> {
+    const unsigned = {
       from: this.nodeId,
       fromInstanceId: this.instanceId,
-      fromUserId: this.identity.userId,
+      fromUserId: this.userId,
       to,
       sessionId,
       kind,
       sdp,
       sentAt: Date.now(),
+    };
+    return {
+      ...unsigned,
+      publicKey: this.identity.publicKey,
+      signature: await this.identity.sign(signalBytes(unsigned)),
     };
   }
 
@@ -424,6 +467,7 @@ export class Plexus {
     this.peers.set(nodeId, {
       link,
       instanceId: pending.instanceId,
+      publicKey: pending.publicKey,
       userId: pending.userId,
       lastSeen: Date.now(),
       unsubscribe: () => {
@@ -453,6 +497,7 @@ export class Plexus {
         distance: 1,
         state: "connecting",
         lastSeen: pending.startedAt,
+        publicKey: pending.publicKey,
       };
     }
     for (const [nodeId, peer] of this.peers) {
@@ -462,6 +507,7 @@ export class Plexus {
         distance: 1,
         state: "connected",
         lastSeen: peer.lastSeen,
+        publicKey: peer.publicKey,
       };
     }
     this.nodes$.next(nodes);
@@ -552,4 +598,42 @@ export class Plexus {
   private assertJoined(): void {
     if (!this.joined) throw new PlexusStateError("Call join() before sending messages");
   }
+}
+
+type UnsignedPresence = Omit<PresenceEntry, "publicKey" | "signature">;
+type UnsignedSignal = Omit<SignalMessage, "publicKey" | "signature">;
+
+function presenceBytes(entry: UnsignedPresence): Uint8Array<ArrayBuffer> {
+  return canonicalBytes([
+    "plexus-presence",
+    entry.nodeId,
+    entry.instanceId,
+    entry.userId,
+    entry.freeSlots,
+    entry.publishedAt,
+  ]);
+}
+
+function signalBytes(message: UnsignedSignal): Uint8Array<ArrayBuffer> {
+  return canonicalBytes([
+    "plexus-signal",
+    message.from,
+    message.fromInstanceId,
+    message.fromUserId,
+    message.to,
+    message.sessionId,
+    message.kind,
+    message.sdp ?? "",
+    message.sentAt,
+  ]);
+}
+
+/** Un signal n'est traité que s'il est signé par la clé dont `from` est l'empreinte. */
+async function isAuthenticSignal(message: SignalMessage): Promise<boolean> {
+  if (typeof message.signature !== "string" || !message.publicKey) return false;
+  const nodeId = await PlexusIdentity.nodeIdOf(message.publicKey).catch(() => null);
+  return (
+    nodeId === message.from &&
+    (await PlexusIdentity.verify(message.publicKey, signalBytes(message), message.signature))
+  );
 }

@@ -84,14 +84,15 @@ Open the URL in **multiple tabs or browsers on the same machine** and click "Rej
 
 ### What works today
 
-| Feature                                                                   | Status     |
-| ------------------------------------------------------------------------- | ---------- |
-| Discovery through a lobby (`BeaconProvider`), addressed WebRTC signalling | ✅         |
-| Direct WebRTC connections, reconnection of a restarted peer               | ✅         |
-| `send` / `broadcast` / `request` between **direct** peers                 | ✅         |
-| Multi-hop routing (distance-vector)                                       | ⏳ planned |
-| One gateway per browser (tab election)                                    | ⏳ planned |
-| End-to-end encryption                                                     | ⏳ planned |
+| Feature                                                                                    | Status     |
+| ------------------------------------------------------------------------------------------ | ---------- |
+| Discovery through a lobby (`BeaconProvider`), addressed WebRTC signalling                  | ✅         |
+| Direct WebRTC connections, reconnection of a restarted peer                                | ✅         |
+| `send` / `broadcast` / `request` between **direct** peers                                  | ✅         |
+| Multi-hop routing (distance-vector)                                                        | ⏳ planned |
+| One gateway per browser (tab election)                                                     | ⏳ planned |
+| Cryptographic identity (`nodeId` = public key fingerprint), signed presence and signalling | ✅         |
+| Application-level encryption for multi-hop messages (direct links are DTLS-encrypted)      | ⏳ planned |
 
 ### Install
 
@@ -106,10 +107,15 @@ npm install @efficimo/constellation react
 ### Basic usage
 
 ```typescript
-import { HttpBeacon, Plexus } from "@efficimo/plexus";
+import { detectIdentityStore, HttpBeacon, loadOrCreateIdentity, Plexus } from "@efficimo/plexus";
+
+// Load the node identity, or create and store it (see "Identity" below)
+const { store } = await detectIdentityStore();
+const identity = await loadOrCreateIdentity(store);
 
 const node = new Plexus({
-  identity: { nodeId: "a1b2c3d4", userId: "Architecte-Kaito" },
+  identity,
+  userId: "Architecte-Kaito",
   beacon: new HttpBeacon({ url: "http://localhost:3000" }),
 });
 
@@ -141,8 +147,39 @@ const result = await node.request({ to: "e5f6a7b8", type: "FETCH_DATA", body: { 
 await node.leave();
 ```
 
-The `nodeId` should be stable for a given user/browser (store it in `localStorage`). A node that
-comes back with the same `nodeId` (reloaded tab) replaces its previous connection automatically.
+A node that comes back with the same identity (reloaded tab) replaces its previous connection
+automatically.
+
+### Identity
+
+Each node owns one P-256 key pair, used both to sign (ECDSA) and to agree on shared secrets (ECDH).
+Its `nodeId` is the SHA-256 fingerprint of the public key, so it cannot be claimed without the
+private key. Presence entries and WebRTC signalling messages are signed; signalling signatures cover
+the SDP, hence the DTLS fingerprint, so a malicious lobby cannot sit between two nodes.
+
+Private keys are imported **non-extractable**: scripts can use them, never read them.
+
+| Store                    | Where                                                                  | Survives "clear site data" | Notes                                             |
+| ------------------------ | ---------------------------------------------------------------------- | -------------------------- | ------------------------------------------------- |
+| `IndexedDbIdentityStore` | IndexedDB, keys kept as `CryptoKey`                                    | No                         | Default in browsers; asks for persistent storage  |
+| `EncryptedIdentityStore` | `localStorage` (or any key-value storage), encrypted with a passphrase | No                         | Fallback where IndexedDB cannot hold `CryptoKey`s |
+| `MemoryIdentityStore`    | Memory                                                                 | No                         | Tests, last resort                                |
+
+`detectIdentityStore({ passphrase })` really tests IndexedDB and falls back to the encrypted store
+(if a passphrase is given), then to memory. Nothing is Chromium-specific.
+
+Nothing stored by the origin survives a manual clear: to keep an identity, or move it to another
+device, create it **exportable** and save a passphrase-encrypted backup outside the browser:
+
+```typescript
+import { exportIdentityBackup, importIdentityBackup, PlexusIdentity } from "@efficimo/plexus";
+
+const identity = await PlexusIdentity.generate({ exportable: true }); // decided once, at creation
+const backup = await exportIdentityBackup(identity, "passphrase"); // JSON: PBKDF2 + AES-GCM
+// ... download it, then on the other device:
+const restored = await importIdentityBackup(backup, "passphrase", { exportable: true });
+await store.save(restored);
+```
 
 ### Custom BeaconProvider
 
@@ -200,19 +237,28 @@ function MeshStatus({ node }) {
 `MemoryBeacon` and `MemoryTransport` run a whole mesh in memory:
 
 ```typescript
-import { MemoryBeacon, MemoryNetwork, MemoryTransport, Plexus } from "@efficimo/plexus";
+import {
+  MemoryBeacon,
+  MemoryNetwork,
+  MemoryTransport,
+  Plexus,
+  PlexusIdentity,
+} from "@efficimo/plexus";
 
 const beacon = new MemoryBeacon();
 const network = new MemoryNetwork();
-const create = (nodeId: string) =>
-  new Plexus({
-    identity: { nodeId, userId: nodeId },
+const create = async (userId: string) => {
+  const identity = await PlexusIdentity.generate();
+  return new Plexus({
+    identity,
+    userId,
     beacon,
-    transport: new MemoryTransport(network, nodeId),
+    transport: new MemoryTransport(network, identity.nodeId),
   });
+};
 
-await create("a").join();
-await create("b").join();
+await (await create("a")).join();
+await (await create("b")).join();
 ```
 
 In Node, real WebRTC works with the `node-datachannel` polyfill:
