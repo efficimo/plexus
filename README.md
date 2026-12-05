@@ -313,6 +313,10 @@ class MyBeacon implements BeaconProvider {
 }
 ```
 
+Nodes do not trust the lobby: every presence entry and signal is checked against its schema
+(`PresenceEntrySchema`, `SignalMessageSchema`) and its signature. The wire-format schemas
+([Zod Mini](https://zod.dev/packages/mini)) are exported, along with the types inferred from them.
+
 ### React visualisation
 
 ```tsx

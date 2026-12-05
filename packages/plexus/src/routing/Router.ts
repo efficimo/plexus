@@ -1,3 +1,5 @@
+import type * as z from "zod/mini";
+import type { RouteOfferSchema } from "../wire.js";
 import type { RouteAdvert } from "./advert.js";
 
 /** Route connue vers une destination. */
@@ -11,10 +13,7 @@ export interface RouteEntry {
 }
 
 /** Route telle qu'un voisin l'annonce : distance depuis lui (0 = lui-même). */
-export interface RouteOffer {
-  advert: RouteAdvert;
-  distance: number;
-}
+export type RouteOffer = z.infer<typeof RouteOfferSchema>;
 
 export interface RouterOptions {
   /** Distance considérée comme infinie (défaut : 16). */

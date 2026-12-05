@@ -34,3 +34,20 @@ export type {
   Stamps,
   UserEntry,
 } from "./types.js";
+export {
+  ControlFrameSchema,
+  HopAttestationSchema,
+  IdentityBackupSchema,
+  MAX_AVOID,
+  NodeCertificateSchema,
+  PlexusEnvelopeSchema,
+  PlexusUserSchema,
+  PresenceEntrySchema,
+  PublicKeyJwkSchema,
+  RouteAdvertSchema,
+  RouteOfferSchema,
+  SignalMessageSchema,
+  StampsSchema,
+  UserMetadataSchema,
+  UserProfileSchema,
+} from "./wire.js";
