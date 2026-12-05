@@ -8,13 +8,16 @@
   ],
   "scripts": {
     "build": "npm run build -w packages/plexus && npm run build -w packages/constellation",
-    "test": "npm run test -w packages/plexus",
+    "test": "npm run test -w packages/plexus && npm run test -w local-lobby --if-present",
     "lint": "biome ci .",
     "format": "biome check --write .",
     "dev": "docker compose up -d && npm run dev -w demo",
     "typecheck": "npm run typecheck --workspaces --if-present"
   },
   "devDependencies": {
-    "@biomejs/biome": "^2.4.12"
+    "@biomejs/biome": "^2.6.10"
+  },
+  "engines": {
+    "node": ">=22"
   }
 }

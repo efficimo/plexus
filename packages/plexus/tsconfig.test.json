@@ -1,13 +1,12 @@
 {
   "extends": "./tsconfig.json",
   "compilerOptions": {
-    "module": "CommonJS",
-    "moduleResolution": "node",
-    "outDir": ".test-out",
     "rootDir": ".",
     "types": ["node"],
-    "esModuleInterop": true,
-    "noEmit": false
+    "customConditions": ["@efficimo/source"],
+    "allowImportingTsExtensions": true,
+    "noEmit": true,
+    "skipLibCheck": true
   },
   "include": ["src", "test"]
 }

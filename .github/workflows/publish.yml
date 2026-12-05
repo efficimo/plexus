@@ -20,6 +20,9 @@ jobs:
 
       - run: npm ci
 
+      - name: Verify
+        run: npm run lint && npm run typecheck && npm run test
+
       - name: Copy LICENSE into the packages
         run: cp LICENSE packages/plexus/LICENSE && cp LICENSE packages/constellation/LICENSE
 
@@ -31,6 +34,6 @@ jobs:
 
       - name: Publish @efficimo/constellation
         if: startsWith(github.ref_name, 'constellation@')
-        run: npm run build -w packages/plexus && npm publish -w packages/constellation
+        run: npm publish -w packages/constellation
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

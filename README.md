@@ -1,5 +1,8 @@
 # @efficimo/plexus
 
+> **Statut : expérimental.** La bibliothèque est en cours d'implémentation : l'API décrite ci-dessous
+> n'est pas encore entièrement fonctionnelle et peut changer sans préavis. Ne pas utiliser en production.
+
 Distributed WebRTC mesh network — distance-vector routing between browser tabs and machines. Each node knows only its direct neighbours and what they report; together they know everything.
 
 This repository also contains [`@efficimo/constellation`](./packages/constellation), a React component library for visualising a Plexus mesh in real time.
@@ -8,19 +11,19 @@ This repository also contains [`@efficimo/constellation`](./packages/constellati
 
 ## Packages
 
-| Package | Description |
-|---|---|
-| [`@efficimo/plexus`](./packages/plexus) | Core mesh library — WebRTC, routing, beacons |
+| Package                                               | Description                                       |
+| ----------------------------------------------------- | ------------------------------------------------- |
+| [`@efficimo/plexus`](./packages/plexus)               | Core mesh library — WebRTC, routing, beacons      |
 | [`@efficimo/constellation`](./packages/constellation) | React components — graph, node cards, message log |
 
 ---
 
 ## Prerequisites
 
-| Tool | Version | Purpose |
-|---|---|---|
-| Node.js | ≥ 18 | All packages |
-| npm | ≥ 8 | Workspace management |
+| Tool                    | Version    | Purpose                       |
+| ----------------------- | ---------- | ----------------------------- |
+| Node.js                 | ≥ 18       | All packages                  |
+| npm                     | ≥ 8        | Workspace management          |
 | Docker + Docker Compose | any recent | Local lobby server (dev only) |
 
 ---
@@ -50,10 +53,10 @@ docker compose up -d
 # → lobby available at http://localhost:3000
 ```
 
-To rebuild after a source change in `local-lobby/src/`:
+To rebuild automatically on every change in `local-lobby/src/`:
 
 ```bash
-docker compose up -d --build
+docker compose watch
 ```
 
 To check logs:
@@ -62,15 +65,9 @@ To check logs:
 docker compose logs -f lobby
 ```
 
-### 2. Build the lib packages
+### 2. Start the demo
 
-Required once before starting the demo (the demo imports the built output):
-
-```bash
-npm run build
-```
-
-### 3. Start the demo
+The demo resolves `@efficimo/plexus` and `@efficimo/constellation` on their sources: no build needed.
 
 ```bash
 npm run dev -w demo
@@ -79,151 +76,143 @@ npm run dev -w demo
 
 Open the URL in **multiple tabs or browsers on the same machine** and click "Rejoindre la constellation" in each. The nodes will discover each other via the local lobby and connect peer-to-peer via WebRTC.
 
-> The local lobby uses `HttpBeacon` — no encryption, no credentials. For internet use, see GistBeacon below.
-
----
-
-## Demo — GitHub Pages (GistBeacon)
-
-The GitHub Pages build uses `GistBeacon`: signalling is done via a GitHub Gist, all entries are encrypted with AES-GCM before publication.
-
-### Credentials entered at runtime — nothing is baked into the bundle
-
-When the deployed demo loads, it shows a form asking for three values. **These are never sent to any server other than GitHub.** They stay in your browser session only.
-
-| Field | What to enter |
-|---|---|
-| **GitHub PAT** | A Personal Access Token with `gist` scope — [create one here](https://github.com/settings/tokens/new?scopes=gist) |
-| **Lobby Gist ID** | The ID of a Gist you created to act as the lobby (can be empty, must be writable with your PAT). The ID is the last path segment of the Gist URL: `https://gist.github.com/<user>/<ID>` |
-| **Passphrase** | A shared secret communicated out-of-band to the other participants. Only nodes with the same passphrase can decrypt each other's entries. |
-
-### How to set up the lobby Gist
-
-1. Go to [gist.github.com](https://gist.github.com) and create a new Gist with any content (e.g. `{}`).
-2. Copy the Gist ID from the URL.
-3. Share the Gist ID and your chosen passphrase with participants.
-
-### GitHub Pages deployment
-
-Push to `main` — the `demo.yml` workflow builds and deploys automatically. No environment variables are needed in the repository settings; all sensitive values are entered by users at runtime.
+> The local lobby uses `HttpBeacon` — no encryption, no credentials. It is meant for local development only.
 
 ---
 
 ## Using the library
 
+### What works today
+
+| Feature                                                                                    | Status     |
+| ------------------------------------------------------------------------------------------ | ---------- |
+| Discovery through a lobby (`BeaconProvider`), addressed WebRTC signalling                  | ✅         |
+| Direct WebRTC connections, reconnection of a restarted peer                                | ✅         |
+| `send` / `broadcast` / `request` between **direct** peers                                  | ✅         |
+| Multi-hop routing (distance-vector)                                                        | ⏳ planned |
+| One gateway per browser (tab election)                                                     | ⏳ planned |
+| Cryptographic identity (`nodeId` = public key fingerprint), signed presence and signalling | ✅         |
+| Application-level encryption for multi-hop messages (direct links are DTLS-encrypted)      | ⏳ planned |
+
 ### Install
 
-Both packages must be installed. `@efficimo/observable` is a peer dependency of `@efficimo/plexus`:
+`@efficimo/observable` is a peer dependency of `@efficimo/plexus`:
 
 ```bash
 npm install @efficimo/plexus @efficimo/observable
-```
-
-For the React visualisation components, also install `@efficimo/constellation`:
-
-```bash
-npm install @efficimo/constellation
-# react and @efficimo/plexus are peer dependencies — install them if not already present
-npm install react react-dom @efficimo/plexus @efficimo/observable
+# React components (optional)
+npm install @efficimo/constellation react
 ```
 
 ### Basic usage
 
 ```typescript
-import { Plexus, GistBeacon, HttpBeacon } from "@efficimo/plexus";
+import { detectIdentityStore, HttpBeacon, loadOrCreateIdentity, Plexus } from "@efficimo/plexus";
 
-// Generate or restore a persistent node identity
-const nodeId = localStorage.getItem("plexus:nodeId")
-  ?? Array.from(crypto.getRandomValues(new Uint8Array(8)))
-       .map(b => b.toString(16).padStart(2, "0"))
-       .join("");
-localStorage.setItem("plexus:nodeId", nodeId);
+// Load the node identity, or create and store it (see "Identity" below)
+const { store } = await detectIdentityStore();
+const identity = await loadOrCreateIdentity(store);
 
 const node = new Plexus({
-  identity: { nodeId, userId: "Architecte-Kaito" },
-  beacon: new GistBeacon({
-    token: "ghp_...",
-    lobbyGistId: "abc123",
-    passphrase: "ma-phrase-secrete",
-  }),
+  identity,
+  userId: "Architecte-Kaito",
+  beacon: new HttpBeacon({ url: "http://localhost:3000" }),
 });
 
-// Subscribe to reactive state
-node.nodes.subscribe(nodes => console.log("Nœuds connus :", Object.keys(nodes)));
-node.capacity.subscribe(({ freeSlots }) => console.log("Slots libres :", freeSlots));
+// Reactive state — `subscribe` emits the current value immediately
+node.nodes.subscribe((nodes) => console.log("Pairs :", Object.keys(nodes)));
+node.capacity.subscribe(({ freeSlots, maxDirect }) => console.log(`${freeSlots}/${maxDirect}`));
 
-// Subscribe to events
-node.onPeerConnected.subscribe(({ nodeId, local }) =>
-  console.log(`Pair connecté : ${nodeId} (${local ? "local" : "distant"})`)
-);
-node.onMessageReceived.subscribe(({ stamps, body }) =>
-  console.log(`Message reçu de ${stamps.from} :`, body)
-);
+// Events
+node.onPeerConnected.subscribe(({ nodeId, userId }) => console.log(`+ ${userId} (${nodeId})`));
+node.onPeerLost.subscribe(({ nodeId, reason }) => console.log(`- ${nodeId} : ${reason}`));
+node.onMessageReceived.subscribe(({ stamps, body }) => console.log(stamps.from, stamps.type, body));
+node.onError.subscribe(({ context, error }) => console.warn(context, error));
 
-// Join the network
 await node.join();
 
-// Send a message
-await node.send({ to: "nodeId-Bob", type: "HELLO", body: { text: "Salut !" } });
+// To a direct peer — throws PlexusNoRouteError if it is not connected
+await node.send({ to: "e5f6a7b8", type: "HELLO", body: { text: "Salut !" } });
 
-// Broadcast to all nodes
+// To every direct peer — returns how many were reached
 await node.broadcast({ type: "SYNC", body: {} });
 
-// Request/response RPC
-const result = await node.request({
-  to: "nodeId-Bob",
-  type: "FETCH_DATA",
-  body: { id: 42 },
-  timeout: 5_000,
+// Request / response
+node.onRequest.subscribe(({ stamps, body, reply, fail }) => {
+  if (stamps.type === "FETCH_DATA") reply({ data: "..." });
+  else fail({ error: "unknown request" }); // rejects with PlexusRemoteError on the caller side
 });
+const result = await node.request({ to: "e5f6a7b8", type: "FETCH_DATA", body: { id: 42 } });
 
-// Answer requests
-node.onRequest.subscribe(({ stamps, body, reply }) => {
-  if (stamps.type === "FETCH_DATA") {
-    reply({ data: "..." });
-  }
-});
-
-// Leave cleanly
 await node.leave();
 ```
 
-### With the local lobby (development)
+A node that comes back with the same identity (reloaded tab) replaces its previous connection
+automatically.
+
+### Identity
+
+Each node owns one P-256 key pair, used both to sign (ECDSA) and to agree on shared secrets (ECDH).
+Its `nodeId` is the SHA-256 fingerprint of the public key, so it cannot be claimed without the
+private key. Presence entries and WebRTC signalling messages are signed; signalling signatures cover
+the SDP, hence the DTLS fingerprint, so a malicious lobby cannot sit between two nodes.
+
+Private keys are imported **non-extractable**: scripts can use them, never read them.
+
+| Store                    | Where                                                                  | Survives "clear site data" | Notes                                             |
+| ------------------------ | ---------------------------------------------------------------------- | -------------------------- | ------------------------------------------------- |
+| `IndexedDbIdentityStore` | IndexedDB, keys kept as `CryptoKey`                                    | No                         | Default in browsers; asks for persistent storage  |
+| `EncryptedIdentityStore` | `localStorage` (or any key-value storage), encrypted with a passphrase | No                         | Fallback where IndexedDB cannot hold `CryptoKey`s |
+| `MemoryIdentityStore`    | Memory                                                                 | No                         | Tests, last resort                                |
+
+`detectIdentityStore({ passphrase })` really tests IndexedDB and falls back to the encrypted store
+(if a passphrase is given), then to memory. Nothing is Chromium-specific.
+
+Nothing stored by the origin survives a manual clear: to keep an identity, or move it to another
+device, create it **exportable** and save a passphrase-encrypted backup outside the browser:
 
 ```typescript
-import { HttpBeacon } from "@efficimo/plexus";
+import { exportIdentityBackup, importIdentityBackup, PlexusIdentity } from "@efficimo/plexus";
 
-const beacon = new HttpBeacon({ url: "http://localhost:3000" });
-// then: new Plexus({ identity, beacon, ... })
+const identity = await PlexusIdentity.generate({ exportable: true }); // decided once, at creation
+const backup = await exportIdentityBackup(identity, "passphrase"); // JSON: PBKDF2 + AES-GCM
+// ... download it, then on the other device:
+const restored = await importIdentityBackup(backup, "passphrase", { exportable: true });
+await store.save(restored);
 ```
 
 ### Custom BeaconProvider
 
-Implement the `BeaconProvider` interface to use any shared storage as a lobby:
+The lobby only bootstraps the mesh: presence of the nodes, and a mailbox for WebRTC signalling.
 
 ```typescript
-import type { BeaconProvider, BeaconEntry } from "@efficimo/plexus";
+import type { BeaconProvider, PresenceEntry, SignalMessage } from "@efficimo/plexus";
 
-class MyCustomBeacon implements BeaconProvider {
-  async publish(entry: BeaconEntry) { /* ... */ }
-  async withdraw(nodeId: string)    { /* ... */ }
-  async list()                      { return [] }
-  async reply(targetNodeId, sdpAnswer) { /* ... */ }
-  async readReplies(nodeId)         { return [] }
-  async clearReplies(nodeId)        { /* ... */ }
+class MyBeacon implements BeaconProvider {
+  async announce(entry: PresenceEntry) {
+    /* publish or refresh; expire stale entries */
+  }
+  async withdraw(nodeId: string) {
+    /* ... */
+  }
+  async list(): Promise<PresenceEntry[]> {
+    return [];
+  }
+  async signal(message: SignalMessage) {
+    /* store in the inbox of message.to */
+  }
+  async drainSignals(nodeId: string): Promise<SignalMessage[]> {
+    return []; /* read AND delete */
+  }
 }
 ```
 
 ### React visualisation
 
 ```tsx
-import { Plexus } from "@efficimo/plexus";
-import { ConstellationGraph, MessageLog } from "@efficimo/constellation";
+import { ConstellationGraph, MessageLog, useCapacity, useNodes } from "@efficimo/constellation";
 
-const node = new Plexus({ /* ... */ });
-await node.join();
-
-function App() {
+function App({ node }) {
   return (
     <>
       <ConstellationGraph node={node} />
@@ -231,43 +220,49 @@ function App() {
     </>
   );
 }
-```
-
-Individual hooks are also exported if you build your own UI:
-
-```tsx
-import { useNodes, useCapacity, useGatewayState } from "@efficimo/constellation";
 
 function MeshStatus({ node }) {
-  const nodes    = useNodes(node);
-  const capacity = useCapacity(node);
-  const gateway  = useGatewayState(node);
-
+  const nodes = useNodes(node);
+  const { freeSlots } = useCapacity(node);
   return (
     <p>
-      {Object.keys(nodes).length} nœuds —
-      {capacity.freeSlots} slots libres —
-      {gateway.isGateway ? "Gateway" : "Satellite"}
+      {Object.keys(nodes).length} pairs — {freeSlots} slots libres
     </p>
   );
 }
 ```
 
-### Testing with MemoryBeacon
+### Testing without network
 
-`MemoryBeacon` ships with the library. Use it in unit tests to avoid any network dependency:
+`MemoryBeacon` and `MemoryTransport` run a whole mesh in memory:
 
 ```typescript
-import { Plexus, MemoryBeacon } from "@efficimo/plexus";
+import {
+  MemoryBeacon,
+  MemoryNetwork,
+  MemoryTransport,
+  Plexus,
+  PlexusIdentity,
+} from "@efficimo/plexus";
 
-const shared = new MemoryBeacon(); // one shared instance acts as the lobby
+const beacon = new MemoryBeacon();
+const network = new MemoryNetwork();
+const create = async (userId: string) => {
+  const identity = await PlexusIdentity.generate();
+  return new Plexus({
+    identity,
+    userId,
+    beacon,
+    transport: new MemoryTransport(network, identity.nodeId),
+  });
+};
 
-const nodeA = new Plexus({ identity: { nodeId: "a", userId: "A" }, beacon: shared });
-const nodeB = new Plexus({ identity: { nodeId: "b", userId: "B" }, beacon: shared });
-
-await nodeA.join();
-await nodeB.join();
+await (await create("a")).join();
+await (await create("b")).join();
 ```
+
+In Node, real WebRTC works with the `node-datachannel` polyfill:
+`new WebRtcTransport({ RTCPeerConnection })` with `RTCPeerConnection` from `node-datachannel/polyfill`.
 
 ---
 
@@ -302,11 +297,11 @@ The `NPM_TOKEN` secret must be set in the repository's GitHub Actions settings.
 
 ## Workspace scripts
 
-| Command | Description |
-|---|---|
-| `npm run build` | Build all packages |
-| `npm run test` | Run tests for `@efficimo/plexus` |
-| `npm run lint` | Biome lint across the whole repo |
-| `npm run format` | Biome format across the whole repo |
-| `npm run typecheck` | TypeScript check across all workspaces |
-| `npm run dev` | `docker compose up -d` + `vite dev` for the demo |
+| Command             | Description                                      |
+| ------------------- | ------------------------------------------------ |
+| `npm run build`     | Build all packages                               |
+| `npm run test`      | Run tests for `@efficimo/plexus`                 |
+| `npm run lint`      | Biome lint across the whole repo                 |
+| `npm run format`    | Biome format across the whole repo               |
+| `npm run typecheck` | TypeScript check across all workspaces           |
+| `npm run dev`       | `docker compose up -d` + `vite dev` for the demo |

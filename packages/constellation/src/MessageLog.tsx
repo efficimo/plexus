@@ -1,10 +1,10 @@
-import { useState, useEffect } from "react";
 import type { Stamps } from "@efficimo/plexus";
+import { useEffect, useState } from "react";
 import type { MessageLogProps } from "./types.js";
 
 interface LogEntry {
   id: string;
-  type: "received" | "forwarded" | "dropped";
+  kind: "message" | "request" | "response";
   stamps: Stamps;
   at: number;
 }
@@ -12,34 +12,18 @@ interface LogEntry {
 export function MessageLog({ node, maxEntries = 50, className }: MessageLogProps) {
   const [log, setLog] = useState<LogEntry[]>([]);
 
-  const push = (entry: LogEntry) => {
-    setLog((prev) => [entry, ...prev].slice(0, maxEntries));
-  };
-
   useEffect(() => {
-    const s1 = node.onMessageReceived.subscribe(({ stamps }) =>
-      push({ id: crypto.randomUUID(), type: "received", stamps, at: Date.now() }),
-    );
-    const s2 = node.onMessageForwarded.subscribe(({ msgId, from, to }) =>
-      push({
-        id: msgId,
-        type: "forwarded",
-        stamps: { from, to, type: "—" },
-        at: Date.now(),
-      }),
-    );
-    const s3 = node.onMessageDropped.subscribe(({ msgId, reason }) =>
-      push({
-        id: msgId,
-        type: "dropped",
-        stamps: { from: "?", to: "?", type: reason },
-        at: Date.now(),
-      }),
-    );
+    const push = (kind: LogEntry["kind"], stamps: Stamps) => {
+      const entry = { id: crypto.randomUUID(), kind, stamps, at: Date.now() };
+      setLog((previous) => [entry, ...previous].slice(0, maxEntries));
+    };
+    const subscriptions = [
+      node.onMessageReceived.subscribe(({ stamps }) => push("message", stamps)),
+      node.onRequest.subscribe(({ stamps }) => push("request", stamps)),
+      node.onResponse.subscribe(({ stamps }) => push("response", stamps)),
+    ];
     return () => {
-      s1.unsubscribe();
-      s2.unsubscribe();
-      s3.unsubscribe();
+      for (const subscription of subscriptions) subscription.unsubscribe();
     };
   }, [node, maxEntries]);
 
@@ -48,11 +32,12 @@ export function MessageLog({ node, maxEntries = 50, className }: MessageLogProps
       <h2>Messages</h2>
       <ol>
         {log.map((entry) => (
-          <li key={`${entry.id}-${entry.at}`} data-type={entry.type}>
-            <time>{new Date(entry.at).toLocaleTimeString()}</time>
-            <span>{entry.type}</span>
-            <span>{entry.stamps.type}</span>
-            <span>{entry.stamps.from.slice(0, 8)} → {entry.stamps.to.slice(0, 8)}</span>
+          <li key={entry.id} data-kind={entry.kind}>
+            <time>{new Date(entry.at).toLocaleTimeString()}</time> <span>{entry.kind}</span>{" "}
+            <strong>{entry.stamps.type}</strong>{" "}
+            <span>
+              {entry.stamps.from.slice(0, 8)} → {entry.stamps.to.slice(0, 8)}
+            </span>
           </li>
         ))}
       </ol>

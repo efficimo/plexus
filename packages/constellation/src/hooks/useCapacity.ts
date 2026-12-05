@@ -1,13 +1,6 @@
-import { useState, useEffect } from "react";
-import type { Plexus } from "@efficimo/plexus";
+import type { Capacity, Plexus } from "@efficimo/plexus";
+import { useObservableValue } from "./useObservableValue.js";
 
-export function useCapacity(plexus: Plexus): { freeSlots: number; publishing: boolean } {
-  const [capacity, setCapacity] = useState({ freeSlots: 0, publishing: false });
-
-  useEffect(() => {
-    const sub = plexus.capacity.subscribe(setCapacity);
-    return () => sub.unsubscribe();
-  }, [plexus]);
-
-  return capacity;
+export function useCapacity(plexus: Plexus): Capacity {
+  return useObservableValue(plexus.capacity);
 }

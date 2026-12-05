@@ -4,7 +4,15 @@
   "description": "Distributed WebRTC mesh network — distance-vector routing between browser tabs and machines",
   "author": "efficimo",
   "license": "MIT",
-  "keywords": ["webrtc", "mesh", "p2p", "distributed", "routing", "browser", "typescript"],
+  "keywords": [
+    "webrtc",
+    "mesh",
+    "p2p",
+    "distributed",
+    "routing",
+    "browser",
+    "typescript"
+  ],
   "repository": {
     "type": "git",
     "url": "https://github.com/efficimo/plexus.git"
@@ -14,42 +22,41 @@
   },
   "homepage": "https://github.com/efficimo/plexus#readme",
   "engines": {
-    "node": ">=18"
+    "node": ">=20"
   },
   "type": "module",
-  "main": "./dist/cjs/index.js",
-  "module": "./dist/esm/index.js",
-  "types": "./dist/esm/index.d.ts",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
   "exports": {
     ".": {
-      "import": {
-        "types": "./dist/esm/index.d.ts",
-        "default": "./dist/esm/index.js"
-      },
-      "require": {
-        "types": "./dist/cjs/index.d.ts",
-        "default": "./dist/cjs/index.js"
-      }
+      "@efficimo/source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
     }
   },
-  "files": ["dist"],
+  "files": [
+    "dist"
+  ],
   "scripts": {
-    "build": "tsc -p tsconfig.esm.json && tsc -p tsconfig.cjs.json && node scripts/postbuild.mjs",
-    "typecheck": "tsc --noEmit",
-    "test": "tsc -p tsconfig.test.json && node --test '.test-out/test/**/*.test.js'",
-    "lint": "biome ci .",
-    "format": "biome check --write .",
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.test.json",
+    "test": "node --import tsx --conditions=@efficimo/source --test 'test/**/*.test.ts'",
     "prepublishOnly": "npm run build && npm run typecheck"
   },
   "peerDependencies": {
-    "@efficimo/observable": ">=0.2.0"
-  },
-  "dependencies": {
-    "@efficimo/cipher": ">=0.1.0"
+    "@efficimo/observable": ">=0.7.0 <0.8.0"
   },
   "devDependencies": {
-    "@efficimo/observable": "^0.2.0",
+    "@efficimo/observable": "^0.7.0",
     "@types/node": "^22.0.0",
-    "typescript": "^5.0.0"
+    "typescript": "^5.9.0",
+    "@efficimo/plexus-local-lobby": "*",
+    "node-datachannel": "^0.33.7",
+    "tsx": "^4.0.0",
+    "fake-indexeddb": "^6.0.0"
+  },
+  "sideEffects": false,
+  "dependencies": {
+    "@efficimo/cipher": "^0.1.0"
   }
 }

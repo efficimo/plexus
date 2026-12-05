@@ -1,54 +1,75 @@
-export interface SchedulerServices {
-  routeAuditor: { reconcile(): Promise<void> };
-  pendingReconciler: { reconcile(): Promise<void> };
-  connectionRecovery: { reconcile(): Promise<void> };
-  beaconController: { reconcile(): Promise<void> };
-  lobbyObserver: { reconcile(): Promise<void> };
-  topologyController: { reconcile(): Promise<void> };
+type Task = () => Promise<void> | void;
+
+interface TaskState {
+  name: string;
+  intervalMs: number;
+  run: Task;
+  running: boolean;
+  rerun: boolean;
+  timer?: ReturnType<typeof setTimeout>;
 }
 
+/**
+ * Tâches périodiques indépendantes. Chaque tâche :
+ * - s'exécute dès `start()`, puis `intervalMs` après la fin de son exécution précédente
+ *   (pas d'accumulation après une mise en veille, contrairement à `setInterval`) ;
+ * - ne s'exécute jamais deux fois en parallèle ;
+ * - remonte ses erreurs à `onError` sans arrêter la boucle.
+ */
 export class Scheduler {
-  private count = 0;
+  private readonly tasks = new Map<string, TaskState>();
   private running = false;
-  private readonly tickMs: number;
 
-  constructor(
-    private readonly services: SchedulerServices,
-    tickMs = 15_000,
-  ) {
-    this.tickMs = tickMs;
+  constructor(private readonly onError: (task: string, error: unknown) => void) {}
+
+  every(name: string, intervalMs: number, run: Task): this {
+    this.tasks.set(name, { name, intervalMs, run, running: false, rerun: false });
+    return this;
   }
 
   start(): void {
+    if (this.running) return;
     this.running = true;
-    this.schedule();
+    for (const task of this.tasks.values()) void this.execute(task);
   }
 
   stop(): void {
     this.running = false;
+    for (const task of this.tasks.values()) {
+      clearTimeout(task.timer);
+      task.timer = undefined;
+      task.rerun = false;
+    }
   }
 
-  reconcileAll(): void {
-    void this.tick(this.count);
+  /** Exécute une tâche tout de suite ; si elle tourne déjà, la relance dès qu'elle a fini. */
+  runNow(name: string): void {
+    const task = this.tasks.get(name);
+    if (!task || !this.running) return;
+    if (task.running) {
+      task.rerun = true;
+      return;
+    }
+    clearTimeout(task.timer);
+    void this.execute(task);
   }
 
-  private schedule(): void {
+  private async execute(task: TaskState): Promise<void> {
+    task.running = true;
+    task.timer = undefined;
+    try {
+      await task.run();
+    } catch (error) {
+      this.onError(task.name, error);
+    } finally {
+      task.running = false;
+    }
     if (!this.running) return;
-    // setTimeout récursif : le prochain tick ne démarre qu'après la fin du courant
-    // évite l'accumulation de ticks manqués après une suspension (contrairement à setInterval)
-    setTimeout(async () => {
-      await this.tick(this.count++);
-      this.schedule();
-    }, this.tickMs);
-  }
-
-  private async tick(count: number): Promise<void> {
-    // ordre garanti : RouteAuditor avant PendingReconciler (producteur → consommateur)
-    await this.services.routeAuditor.reconcile(); // ×1 → 15s
-    await this.services.pendingReconciler.reconcile(); // ×1 → 15s
-    if (count % 2 === 0) await this.services.connectionRecovery.reconcile(); // → 30s
-    if (count % 4 === 0) await this.services.beaconController.reconcile(); // → 60s
-    if (count % 20 === 0) await this.services.lobbyObserver.reconcile(); // → 5min
-    if (count % 20 === 0) await this.services.topologyController.reconcile(); // → 5min
+    if (task.rerun) {
+      task.rerun = false;
+      void this.execute(task);
+      return;
+    }
+    task.timer = setTimeout(() => void this.execute(task), task.intervalMs);
   }
 }

@@ -1,4 +1,4 @@
-import type { PlexusEnvelope, DropReason } from "../types.js";
+import type { DropReason, PlexusEnvelope } from "../types.js";
 
 export class MessageForwarder {
   private readonly seenMessages = new Set<string>();

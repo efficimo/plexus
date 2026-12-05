@@ -4,7 +4,14 @@
   "description": "React components for visualising a Plexus mesh network",
   "author": "efficimo",
   "license": "MIT",
-  "keywords": ["webrtc", "mesh", "react", "visualization", "p2p", "typescript"],
+  "keywords": [
+    "webrtc",
+    "mesh",
+    "react",
+    "visualization",
+    "p2p",
+    "typescript"
+  ],
   "repository": {
     "type": "git",
     "url": "https://github.com/efficimo/plexus.git"
@@ -14,26 +21,25 @@
   },
   "homepage": "https://github.com/efficimo/plexus#readme",
   "engines": {
-    "node": ">=18"
+    "node": ">=20"
   },
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
     ".": {
-      "import": {
-        "types": "./dist/index.d.ts",
-        "default": "./dist/index.js"
-      }
+      "@efficimo/source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
     }
   },
-  "files": ["dist"],
+  "files": [
+    "dist"
+  ],
   "sideEffects": false,
   "scripts": {
-    "build": "tsc -p tsconfig.build.json && node scripts/postbuild.mjs",
+    "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
-    "lint": "biome ci .",
-    "format": "biome check --write .",
     "prepublishOnly": "npm run build && npm run typecheck"
   },
   "peerDependencies": {
@@ -44,6 +50,6 @@
     "@efficimo/plexus": "*",
     "@types/react": "^18.0.0",
     "react": "^18.0.0",
-    "typescript": "^5.0.0"
+    "typescript": "^5.9.0"
   }
 }

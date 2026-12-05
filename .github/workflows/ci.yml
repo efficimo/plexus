@@ -27,3 +27,9 @@ jobs:
 
       - name: Test
         run: npm run test
+
+      - name: Build packages
+        run: npm run build
+
+      - name: Build demo
+        run: npm run build -w demo
