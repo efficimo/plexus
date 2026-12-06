@@ -54,12 +54,15 @@ export function inviteLink(token: string, ns?: string): string {
 }
 
 /** Nom mémorisé pour le navigateur (il est aussi publié dans le profil signé). */
+/** Le nom tapé à l'accueil, retenu par espace de noms : chaque identité de test garde le sien. */
+const nameKey = () => `${namespaceFromUrl()}:name`;
+
 export function storedName(): string | undefined {
-  return localStorage.getItem("plexus:name") ?? undefined;
+  return localStorage.getItem(nameKey()) ?? undefined;
 }
 
 export function rememberName(name: string): void {
-  localStorage.setItem("plexus:name", name);
+  localStorage.setItem(nameKey(), name);
 }
 
 /** Télécharge un objet JSON : fonctionne dans tous les navigateurs (pas de File System Access API). */

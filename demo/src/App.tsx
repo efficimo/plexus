@@ -1,31 +1,18 @@
-import {
-  ConstellationGraph,
-  MessageLog,
-  UserList,
-  useObservableValue,
-} from "@efficimo/constellation";
-import {
-  type DeviceInvite,
-  type Mesh,
-  type Peer,
-  Plexus,
-  type SignalMessage,
-  type StorageModes,
-} from "@efficimo/plexus";
-import { type ChangeEvent, useEffect, useState } from "react";
+import { useObservableValue } from "@efficimo/constellation";
+import { type Mesh, type Peer, Plexus } from "@efficimo/plexus";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Backstage } from "./Backstage.js";
+import { ChatDock } from "./ChatDock.js";
+import { useChat } from "./chat.js";
 import {
   createLobby,
-  downloadJson,
   forgetInviteInUrl,
   inviteFromUrl,
-  inviteLink,
-  lobbyUrl,
   maxDirectFromUrl,
   namespaceFromUrl,
-  rawNamespace,
   rememberName,
-  storedName,
 } from "./config.js";
+import { errorText, InviteDialog } from "./InviteDialog.js";
 import {
   backFromUrl,
   decodeSignal,
@@ -35,59 +22,56 @@ import {
   signalFromUrl,
   signalLink,
 } from "./link.js";
-
-/** Une offre de lien en attente de sa réponse. */
-interface PendingLink {
-  url: string;
-  /** Ouvre l'offre dans ce navigateur, sous un autre jeu de clés : comme un autre navigateur. */
-  sameBrowserUrl: string;
-  expiresAt: number;
-  cancel: () => Promise<boolean>;
-}
+import { People } from "./People.js";
+import { ShareLink } from "./ShareLink.js";
+import { SkyMap } from "./SkyMap.js";
+import { type EnterOptions, Welcome } from "./Welcome.js";
 
 const peerName = (peer: Peer) => {
   const name = peer.user.profile.getValue().name;
-  return typeof name === "string" && name ? name : peer.nodeId.slice(0, 8);
+  return typeof name === "string" && name ? name : "ton invité";
 };
 
-const MODE_LABELS: Record<StorageModes["user"], string> = {
-  indexeddb: "IndexedDB",
-  encrypted: "stockage chiffré par phrase de passe",
-  memory: "mémoire seulement — identité perdue à la fermeture",
-  provided: "fournie par l'application",
-  invited: "appareil invité — certificat signé par un autre appareil",
-};
+/** La réponse à une invitation, à renvoyer à qui l'a envoyée. */
+interface Answer {
+  url: string;
+  to: string;
+  linked: boolean;
+}
 
 export default function App() {
   const [mesh, setMesh] = useState<Mesh | null>(null);
-  const [name, setName] = useState("");
-  const [passphrase, setPassphrase] = useState("");
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
-  const [invite, setInvite] = useState<DeviceInvite | null>(null);
   const [inviteCode, setInviteCode] = useState<string | null>(null);
-  const pendingInvite = inviteFromUrl();
   const [pendingSignal] = useState(signalFromUrl);
-  /** Qui invite, d'après l'offre du lien : non vérifié avant `acceptSignal`. */
+  const [deviceInvite] = useState(inviteFromUrl);
+  /** Qui invite, d'après l'offre du lien : vérifié seulement à l'acceptation. */
   const [inviter, setInviter] = useState<string | null>(null);
-  const [offerLink, setOfferLink] = useState<PendingLink | null>(null);
-  const [answerLink, setAnswerLink] = useState<string | null>(null);
-  const [pastedAnswer, setPastedAnswer] = useState("");
+  const [answer, setAnswer] = useState<Answer | null>(null);
+  const entering = useRef(false);
+
+  const report = useCallback((next: string | null, failure?: string) => {
+    setStatus(next);
+    setError(failure ?? null);
+  }, []);
 
   useEffect(() => {
     if (pendingSignal?.kind !== "offer") return;
     decodeSignal(pendingSignal.encoded).then(
       (signal) => {
-        const name = (signal as SignalMessage).fromUser?.profile?.metadata?.name;
-        setInviter(typeof name === "string" ? name : "un nœud inconnu");
+        const name = (signal as { fromUser?: { profile?: { metadata?: { name?: unknown } } } })
+          .fromUser?.profile?.metadata?.name;
+        setInviter(typeof name === "string" && name ? name : null);
       },
-      (err: Error) => setError(err.message),
+      () => setError("Ce lien d'invitation est abîmé. Demande à ton contact de le renvoyer."),
     );
   }, [pendingSignal]);
 
   useEffect(() => {
     if (!mesh) return;
-    // Retrait propre du lobby à la fermeture de l'onglet (au mieux : le lobby expire sinon).
+    // Retrait propre à la fermeture de l'onglet (au mieux).
     const onPageHide = () => void mesh.close();
     window.addEventListener("pagehide", onPageHide);
     const errors = mesh.diagnostics.errors.subscribe(({ context, error }) =>
@@ -99,371 +83,263 @@ export default function App() {
     };
   }, [mesh]);
 
-  const run = async (action: () => Promise<void>) => {
-    setError(null);
-    try {
-      await action();
-    } catch (err) {
-      setError((err as Error).message);
-    }
-  };
-
-  const joinWith = async (importFile?: File) => {
-    let restore: { backup: unknown; passphrase: string } | undefined;
-    if (importFile) {
-      if (!passphrase) throw new Error("Saisis la phrase de passe de la sauvegarde");
-      restore = { backup: JSON.parse(await importFile.text()), passphrase };
-    }
-    const remembered = storedName();
-    // Clé utilisateur et nœud partagés par les onglets du navigateur (un onglet porte le nœud).
-    const options = {
-      profile: remembered ? { name: remembered } : {},
-      identity: { namespace: namespaceFromUrl(), passphrase: passphrase || undefined },
-      restore,
-      invite: restore ? undefined : pendingInvite,
-      onInviteCode: setInviteCode,
-      limits: { maxDirect: maxDirectFromUrl() },
-    };
-    const lobby = createLobby();
-    const m = await (lobby ? Plexus.connect(lobby, options) : Plexus.connect(options));
-    if (pendingInvite) forgetInviteInUrl();
-    const current = m.me.user.profile.getValue().name;
-    // Appareil invité : le profil est celui de l'utilisateur, on ne le renomme pas.
-    const displayName =
-      typeof current === "string" && current
-        ? current
-        : `Architecte-${m.me.user.userId.slice(0, 4)}`;
-    if (current !== displayName) await m.me.user.setProfile({ name: displayName });
-    setName(displayName);
-    setInviteCode(null);
-    setMesh(m);
-    if (pendingSignal) {
-      forgetSignalInUrl();
-      await acceptLink(m, pendingSignal.kind, pendingSignal.encoded);
-    }
-  };
-
-  /** Une offre reçue : on y répond. Une réponse à notre offre : le lien s'ouvre. */
-  const acceptLink = async (m: Mesh, kind: LinkKind, encoded: string) => {
-    const accepted = await m.acceptSignal(await decodeSignal(encoded));
-    if (accepted.kind === "connected") {
-      setOfferLink(null);
-      setStatus(`Relié à ${peerName(accepted.peer)}`);
-      return;
-    }
-    if (kind !== "offer") throw new Error("Ce lien n'est pas une invitation");
-    const back = backFromUrl();
-    setAnswerLink(signalLink("answer", await encodeSignal(accepted.signal), { ns: back }));
-    setStatus(`Invitation de ${accepted.from.metadata.name ?? accepted.from.nodeId} acceptée`);
-    accepted.peer.then(
-      (peer) => {
-        setAnswerLink(null);
-        setStatus(`Relié à ${peerName(peer)}`);
-      },
-      (err: Error) => setError(`Lien non établi : ${err.message}`),
-    );
-  };
-
-  const inviteByLink = () =>
-    run(async () => {
-      if (!mesh) return;
-      await offerLink?.cancel();
-      const offer = await mesh.createOffer();
-      const encoded = await encodeSignal(offer.signal);
-      const ns = rawNamespace();
-      setOfferLink({
-        url: signalLink("offer", encoded),
-        sameBrowserUrl: signalLink("offer", encoded, {
-          ns: ns === "lien" ? "lien2" : "lien",
-          back: ns,
-        }),
-        expiresAt: offer.expiresAt,
-        cancel: offer.cancel,
-      });
-      offer.peer.then(
-        (peer) => {
-          setOfferLink((current) => (current?.expiresAt === offer.expiresAt ? null : current));
-          setStatus(`Relié à ${peerName(peer)}`);
-        },
-        (err: Error) => {
-          if (err.message !== "cancelled") setError(`Invitation par lien : ${err.message}`);
-        },
+  /** Une offre reçue : on y répond. La réponse à une de nos offres : le lien s'ouvre. */
+  const acceptLink = useCallback(
+    async (m: Mesh, kind: LinkKind, encoded: string) => {
+      const accepted = await m.acceptSignal(await decodeSignal(encoded));
+      if (accepted.kind === "connected") {
+        report(`Relié à ${peerName(accepted.peer)}.`);
+        return;
+      }
+      if (kind !== "offer") throw new Error("Ce lien n'est pas une invitation.");
+      const to =
+        typeof accepted.from.metadata.name === "string" && accepted.from.metadata.name
+          ? accepted.from.metadata.name
+          : "ton contact";
+      const url = signalLink("answer", await encodeSignal(accepted.signal), { ns: backFromUrl() });
+      setAnswer({ url, to, linked: false });
+      accepted.peer.then(
+        () => setAnswer((current) => current && { ...current, linked: true }),
+        (err: Error) => report(null, errorText(err.message)),
       );
-    });
-
-  const applyPastedAnswer = () =>
-    run(async () => {
-      if (!mesh) return;
-      const link = signalFromUrl(pastedAnswer);
-      if (link?.kind !== "answer") throw new Error("Colle le lien de réponse reçu");
-      await acceptLink(mesh, "answer", link.encoded);
-      setPastedAnswer("");
-    });
-
-  const createInvite = () =>
-    run(async () => {
-      if (!mesh) return;
-      const created = await mesh.me.user.inviteDevice(
-        mesh.me.user.holdsKey
-          ? {
-              confirm: ({ code, nodeId }) =>
-                window.confirm(`Appareil ${nodeId.slice(0, 8)} : code ${code}. L'accepter ?`),
-            }
-          : {},
-      );
-      setInvite(created);
-    });
-
-  const onImport = (event: ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    event.target.value = "";
-    if (file) void run(() => joinWith(file));
-  };
-
-  const exportIdentity = () =>
-    run(async () => {
-      if (!mesh) return;
-      if (!passphrase) throw new Error("Saisis une phrase de passe pour chiffrer la sauvegarde");
-      const backup = await mesh.me.user.exportBackup(passphrase);
-      downloadJson(`plexus-user-${mesh.me.user.userId.slice(0, 8)}.json`, backup);
-      setStatus("Sauvegarde téléchargée");
-    });
-
-  const rename = () =>
-    run(async () => {
-      if (!mesh || !name.trim()) return;
-      await mesh.me.user.setProfile({ name: name.trim() });
-      rememberName(name.trim());
-      setStatus("Profil signé et publié");
-    });
-
-  const ping = () =>
-    run(async () => {
-      if (!mesh) return;
-      const reached = await mesh.broadcast("PING", { at: Date.now() });
-      setStatus(
-        `PING diffusé par ${reached} pair${reached > 1 ? "s" : ""} direct${reached > 1 ? "s" : ""}`,
-      );
-    });
-
-  const leave = async () => {
-    await mesh?.close();
-    setMesh(null);
-    setStatus(null);
-    setOfferLink(null);
-    setAnswerLink(null);
-  };
-
-  const passphraseField = (
-    <label>
-      Phrase de passe{" "}
-      <input
-        type="password"
-        autoComplete="off"
-        value={passphrase}
-        onChange={(event) => setPassphrase(event.target.value)}
-      />
-    </label>
+    },
+    [report],
   );
 
-  if (mesh) {
+  const enter = useCallback(
+    async ({ name, passphrase, importFile }: EnterOptions) => {
+      if (entering.current) return;
+      entering.current = true;
+      setBusy(true);
+      setError(null);
+      try {
+        let restore: { backup: unknown; passphrase: string } | undefined;
+        if (importFile) {
+          if (!passphrase) throw new Error("Saisis la phrase de passe de la sauvegarde.");
+          restore = { backup: JSON.parse(await importFile.text()), passphrase };
+        }
+        const chosen = name.trim();
+        // Clé utilisateur et nœud partagés par les onglets du navigateur (un onglet porte le nœud).
+        const options = {
+          profile: chosen ? { name: chosen } : {},
+          identity: { namespace: namespaceFromUrl(), passphrase: passphrase || undefined },
+          restore,
+          invite: restore ? undefined : deviceInvite,
+          onInviteCode: setInviteCode,
+          limits: { maxDirect: maxDirectFromUrl() },
+        };
+        const lobby = createLobby();
+        const m = await (lobby ? Plexus.connect(lobby, options) : Plexus.connect(options));
+        if (deviceInvite) forgetInviteInUrl();
+        const current = m.me.user.profile.getValue().name;
+        const fallback = typeof current === "string" && current ? current : "";
+        const final = chosen || fallback || `Voyageur ${m.me.user.userId.slice(0, 4)}`;
+        if (m.me.user.holdsKey && final !== current) await m.me.user.setProfile({ name: final });
+        if (chosen) rememberName(chosen);
+        setMesh(m);
+        if (pendingSignal) {
+          forgetSignalInUrl();
+          await acceptLink(m, pendingSignal.kind, pendingSignal.encoded).catch((err: Error) =>
+            report(null, errorText(err.message)),
+          );
+        }
+      } catch (err) {
+        setError(errorText((err as Error).message));
+        entering.current = false;
+      } finally {
+        setBusy(false);
+      }
+    },
+    [acceptLink, deviceInvite, pendingSignal, report],
+  );
+
+  // La réponse à une invitation s'ouvre chez celui qui l'a créée : il a déjà son identité.
+  useEffect(() => {
+    if (pendingSignal?.kind === "answer") void enter({ name: "", passphrase: "" });
+  }, [pendingSignal, enter]);
+
+  if (!mesh) {
     return (
-      <main>
-        <h1>Plexus Demo</h1>
-        <p>
-          <LobbyLabel />
-          <br />
-          Utilisateur <code>{mesh.me.user.userId}</code> — stockage :{" "}
-          {MODE_LABELS[mesh.storage.user]} — {mesh.me.user.holdsKey ? "clé détenue" : "clé absente"}
-          <br />
-          Nœud du navigateur <code>{mesh.me.nodeId}</code> — <TabRoleLabel mesh={mesh} />
-        </p>
-        <p>
-          <label>
-            Nom <input value={name} onChange={(event) => setName(event.target.value)} />
-          </label>{" "}
-          <button type="button" onClick={rename}>
-            Publier
-          </button>
-        </p>
-        <p>
-          <button type="button" onClick={ping}>
-            Ping tout le monde
-          </button>{" "}
-          <button type="button" onClick={leave}>
-            Quitter
-          </button>{" "}
-          {status && <output>{status}</output>}
-        </p>
-        <p>
-          {passphraseField}{" "}
-          <button type="button" onClick={exportIdentity} disabled={!mesh.me.user.holdsKey}>
-            Exporter l'identité utilisateur
-          </button>{" "}
-          <button type="button" onClick={createInvite}>
-            Inviter un appareil
-          </button>{" "}
-          <button type="button" onClick={inviteByLink}>
-            Inviter par lien
-          </button>
-        </p>
-        {offerLink && (
-          <section>
-            <p>
-              Lien d'invitation, usage unique, valable jusqu'à{" "}
-              {new Date(offerLink.expiresAt).toLocaleTimeString()} :{" "}
-              <CopyLink url={offerLink.url} label="à envoyer" /> —{" "}
-              <a href={offerLink.sameBrowserUrl} target="_blank" rel="noreferrer">
-                l'ouvrir dans ce navigateur, comme un autre navigateur
-              </a>
-              <br />
-              <small>
-                Garde cet onglet ouvert. Le destinataire te renverra un lien de réponse : ouvre-le
-                dans ce navigateur, ou colle-le ici.
-              </small>
-            </p>
-            <p>
-              <input
-                placeholder="Lien de réponse"
-                value={pastedAnswer}
-                onChange={(event) => setPastedAnswer(event.target.value)}
-              />{" "}
-              <button type="button" onClick={applyPastedAnswer} disabled={!pastedAnswer}>
-                Ouvrir le lien
-              </button>{" "}
-              <button
-                type="button"
-                onClick={() =>
-                  run(async () => {
-                    await offerLink.cancel();
-                    setOfferLink(null);
-                  })
-                }
-              >
-                Annuler
-              </button>
-            </p>
-          </section>
-        )}
-        {answerLink && (
-          <p>
-            Renvoie ce lien de réponse à qui t'a invité :{" "}
-            <CopyLink url={answerLink} label="réponse" />
-            <br />
-            <small>Le lien s'ouvrira dès qu'il l'aura ouvert.</small>
-          </p>
-        )}
-        {invite && (
-          <p>
-            Lien d'invitation, usage unique, valable jusqu'à{" "}
-            {new Date(invite.expiresAt).toLocaleTimeString()} :{" "}
-            <a href={inviteLink(invite.token)}>sur un autre appareil</a> —{" "}
-            <a href={inviteLink(invite.token, "invite")} target="_blank" rel="noreferrer">
-              dans ce navigateur, comme un autre appareil
-            </a>
-          </p>
-        )}
-        {error && <p role="alert">{error}</p>}
-        <ConstellationGraph mesh={mesh} />
-        <UserList mesh={mesh} />
-        <MessageLog mesh={mesh} />
-      </main>
+      <Welcome
+        signal={pendingSignal?.kind}
+        inviter={inviter}
+        deviceInvite={deviceInvite !== undefined}
+        inviteCode={inviteCode}
+        busy={busy}
+        error={error}
+        onEnter={(options) => void enter(options)}
+      />
     );
   }
+  return (
+    <Shell
+      mesh={mesh}
+      answer={answer}
+      status={status}
+      error={error}
+      report={report}
+      acceptLink={acceptLink}
+      onLeave={async () => {
+        await mesh.close();
+        entering.current = false;
+        setAnswer(null);
+        report(null);
+        setMesh(null);
+      }}
+    />
+  );
+}
+
+function Shell({
+  mesh,
+  answer,
+  status,
+  error,
+  report,
+  acceptLink,
+  onLeave,
+}: {
+  mesh: Mesh;
+  answer: Answer | null;
+  status: string | null;
+  error: string | null;
+  report: (status: string | null, error?: string) => void;
+  acceptLink: (m: Mesh, kind: LinkKind, encoded: string) => Promise<void>;
+  onLeave: () => Promise<void>;
+}) {
+  const chat = useChat(mesh);
+  const profile = useObservableValue(mesh.me.user.profile);
+  const myName = typeof profile.name === "string" && profile.name ? profile.name : "toi";
+  const [inviting, setInviting] = useState(false);
+
+  // Les messages d'état s'effacent d'eux-mêmes ; les erreurs restent jusqu'à leur fermeture.
+  useEffect(() => {
+    if (!status) return;
+    const timer = setTimeout(() => report(null), 5_000);
+    return () => clearTimeout(timer);
+  }, [status, report]);
+
+  const onLinked = useCallback(
+    (peer: Peer) => {
+      setInviting(false);
+      report(`Relié à ${peerName(peer)}.`);
+    },
+    [report],
+  );
 
   return (
-    <main>
-      <h1>Plexus Demo</h1>
-      <p>
-        <LobbyLabel />
-      </p>
-      {pendingSignal?.kind === "offer" && (
-        <p>
-          Invitation par lien
-          {inviter && (
+    <div className="app">
+      <header className="topbar">
+        <span className="brand">Plexus</span>
+        <NameField mesh={mesh} name={myName} report={report} />
+        <div className="topbar-actions">
+          <button type="button" className="primary" onClick={() => setInviting(true)}>
+            Inviter quelqu'un
+          </button>
+          <button type="button" className="quiet" onClick={() => void onLeave()}>
+            Quitter
+          </button>
+        </div>
+      </header>
+
+      {answer && (
+        <section className="banner answer" aria-live="polite">
+          {answer.linked ? (
+            <p>
+              Tu es relié à <strong>{answer.to}</strong>.
+            </p>
+          ) : (
             <>
-              {" "}
-              de <strong>{inviter}</strong>
-            </>
-          )}{" "}
-          : rejoins la constellation pour l'accepter. Tu obtiendras un lien de réponse à lui
-          renvoyer.
-        </p>
-      )}
-      {pendingSignal?.kind === "answer" && (
-        <p>Réponse à ton invitation par lien : rejoins la constellation pour ouvrir le lien.</p>
-      )}
-      <p>
-        {passphraseField}
-        <br />
-        <small>
-          Sert au repli chiffré si IndexedDB est indisponible, et à l'import d'une sauvegarde.
-        </small>
-      </p>
-      {error && <p role="alert">{error}</p>}
-      {pendingInvite && (
-        <p>
-          Invitation reçue : cet appareil rejoindra l'utilisateur qui l'a créée.
-          {inviteCode && (
-            <>
-              {" "}
-              Code à comparer avec l'invitant : <strong>{inviteCode}</strong>
+              <h2>Dernière étape : renvoie ce lien à {answer.to}</h2>
+              <ShareLink url={answer.url} title="Réponse Plexus" />
+              <p className="note">Le lien s'ouvrira dès que {answer.to} l'aura ouvert.</p>
             </>
           )}
+        </section>
+      )}
+      {error && (
+        <p className="banner error" role="alert">
+          {error}
+          <button type="button" className="close" onClick={() => report(null)} aria-label="Fermer">
+            ×
+          </button>
         </p>
       )}
-      <p>
-        <button type="button" onClick={() => run(() => joinWith())}>
-          {pendingInvite ? "Rejoindre avec l'invitation" : "Rejoindre la constellation"}
-        </button>{" "}
-        <label>
-          Importer une identité utilisateur{" "}
-          <input type="file" accept="application/json" onChange={onImport} />
-        </label>
-      </p>
-    </main>
+
+      <main className="stage">
+        <SkyMap mesh={mesh} myName={myName} />
+        <People mesh={mesh} chat={chat} onInvite={() => setInviting(true)} />
+      </main>
+
+      <Backstage mesh={mesh} report={report} />
+
+      {status && (
+        <p className="toast" role="status">
+          {status}
+        </p>
+      )}
+      {inviting && (
+        <InviteDialog
+          mesh={mesh}
+          onClose={() => setInviting(false)}
+          onLinked={onLinked}
+          acceptAnswer={(encoded) => acceptLink(mesh, "answer", encoded)}
+        />
+      )}
+      <ChatDock mesh={mesh} chat={chat} />
+    </div>
   );
 }
 
-/** Le rôle change si l'onglet qui porte le nœud se ferme : cet onglet peut le reprendre. */
-function TabRoleLabel({ mesh }: { mesh: Mesh }) {
-  const role = useObservableValue(mesh.me.role);
-  return role === "gateway"
-    ? "porté par cet onglet"
-    : "porté par un autre onglet, cet onglet passe par lui";
-}
-
-function LobbyLabel() {
-  const url = lobbyUrl();
-  return url ? (
-    <>
-      Lobby : <code>{url}</code>
-    </>
-  ) : (
-    <>Sans lobby : les nœuds se relient par lien, puis se découvrent par le maillage.</>
-  );
-}
-
-/** Un lien à transmettre : à copier, ou à ouvrir. */
-function CopyLink({ url, label }: { url: string; label: string }) {
-  const [copied, setCopied] = useState(false);
+/** Le nom publié dans le profil signé : enregistré en quittant le champ, ou avec Entrée. */
+function NameField({
+  mesh,
+  name,
+  report,
+}: {
+  mesh: Mesh;
+  name: string;
+  report: (status: string | null, error?: string) => void;
+}) {
+  const [draft, setDraft] = useState(name);
+  useEffect(() => setDraft(name), [name]);
+  const save = async () => {
+    const next = draft.trim();
+    if (!next || next === name) {
+      setDraft(name);
+      return;
+    }
+    try {
+      await mesh.me.user.setProfile({ name: next });
+      rememberName(next);
+      report("Nom enregistré : les autres le voient déjà.");
+    } catch (err) {
+      setDraft(name);
+      report(null, (err as Error).message);
+    }
+  };
   return (
-    <>
-      <a href={url} target="_blank" rel="noreferrer">
-        {label}
-      </a>{" "}
-      <button
-        type="button"
-        onClick={() =>
-          navigator.clipboard.writeText(url).then(
-            () => setCopied(true),
-            () => setCopied(false),
-          )
+    <label className="name-field">
+      <span>Tu es</span>
+      <input
+        value={draft}
+        maxLength={40}
+        disabled={!mesh.me.user.holdsKey}
+        title={
+          mesh.me.user.holdsKey
+            ? "Modifier ton nom"
+            : "Le nom se change sur l'appareil qui a ta clé"
         }
-      >
-        {copied ? "Copié" : "Copier"}
-      </button>{" "}
-      <small>({url.length} caractères)</small>
-    </>
+        onChange={(event) => setDraft(event.target.value)}
+        onBlur={() => void save()}
+        onKeyDown={(event) => {
+          if (event.key === "Enter") event.currentTarget.blur();
+          if (event.key === "Escape") {
+            setDraft(name);
+            event.currentTarget.blur();
+          }
+        }}
+      />
+    </label>
   );
 }
