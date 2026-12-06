@@ -19,6 +19,31 @@ export interface HandlerDeclaration {
   rate?: TypeRate;
 }
 
+/** À qui répond un handler, hors `mesh.handle` (tous) : un nœud, ou les nœuds d'un utilisateur. */
+export type HandlerScope = { node: string } | { user: string };
+
+/** Séparateur de la clé d'un handler : interdit dans un type. */
+export const SCOPE_SEPARATOR = "\u0000";
+
+/**
+ * Clé d'un handler dans les registres (`Mesh`, entre onglets) : le type seul pour tous, suivi de
+ * la portée sinon.
+ */
+export function handlerKey(type: string, scope?: HandlerScope): string {
+  if (!scope) return type;
+  const [kind, id] = "node" in scope ? ["node", scope.node] : ["user", scope.user];
+  return `${type}${SCOPE_SEPARATOR}${kind}:${id}`;
+}
+
+/** Clés à essayer pour une requête, de la plus précise à la plus large : nœud, utilisateur, tous. */
+export function handlerKeys(type: string, nodeId: string, userId?: string): string[] {
+  return [
+    handlerKey(type, { node: nodeId }),
+    ...(userId ? [handlerKey(type, { user: userId })] : []),
+    type,
+  ];
+}
+
 /** Rôle d'un onglet : il porte le nœud du navigateur (`gateway`), ou passe par lui. */
 export type TabRole = "gateway" | "satellite";
 
@@ -26,10 +51,11 @@ export type TabRole = "gateway" | "satellite";
 export interface TabLink {
   readonly role: ReadonlyObservableValue<TabRole>;
   /**
-   * Déclare que cet onglet traite les requêtes `type`. Lève `PlexusStateError` si un autre onglet
-   * le traite déjà et que l'un des deux le veut seul (`exclusive`).
+   * Déclare que cet onglet traite les requêtes de `key` (`handlerKey` : type et portée). Lève
+   * `PlexusStateError` si un autre onglet la traite déjà et que l'un des deux la veut seul
+   * (`exclusive`).
    */
-  register(type: string, options: HandlerDeclaration): SubscriptionInterface;
+  register(key: string, options: HandlerDeclaration): SubscriptionInterface;
   /** Une invitation créée dans cet onglet : sa présentation lui sera remise. */
   claimInvite(secret: string, expiresAt: number): void;
 }
@@ -83,8 +109,8 @@ export function fromWireError(wire: WireError): Error {
 }
 
 /**
- * Onglets qui traitent chaque type, du plus ancien au plus récent ; `exclusive` si l'un d'eux le
- * veut seul.
+ * Onglets qui traitent chaque clé de handler (`handlerKey` : type et portée), du plus ancien au
+ * plus récent ; `exclusive` si l'un d'eux le veut seul.
  */
 export type HandlerRegistry = Record<string, { tabs: string[]; exclusive: boolean }>;
 

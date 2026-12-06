@@ -162,6 +162,33 @@ describe("Onglets : un nœud par navigateur", () => {
     assert.equal(await bob.request(target, "who"), "first");
   });
 
+  it("par portée : un onglet répond à un pair pendant qu'un autre répond à tous", async () => {
+    const { first, second, bob } = await setup();
+    const carol = await (await w.browser("carol")).tab();
+    const target = first.me.nodeId;
+    await waitFor(() => connected(carol, target), { label: "carol reliée" });
+    await waitFor(() => second.peers.getValue().some((peer) => peer.nodeId === bob.me.nodeId), {
+      label: "bob vu du satellite",
+    });
+    const bobFrom = (mesh: Mesh) => mesh.peers.getValue().find((p) => p.nodeId === bob.me.nodeId);
+
+    first.handle("who", () => "first, pour tous");
+    bobFrom(first)?.user.handle("who", () => "first, pour l'utilisateur bob");
+    // Le plus précis l'emporte sur le plus ancien.
+    const forBob = bobFrom(second)?.handle("who", () => "second, pour le nœud de bob");
+    await eventually(
+      async () => (await bob.request(target, "who")) === "second, pour le nœud de bob",
+      "handler du nœud, dans le satellite",
+    );
+    assert.equal(await carol.request(target, "who"), "first, pour tous");
+
+    forBob?.unsubscribe();
+    await eventually(
+      async () => (await bob.request(target, "who")) === "first, pour l'utilisateur bob",
+      "repli sur le handler de l'utilisateur",
+    );
+  });
+
   it("exclusive : un seul onglet du navigateur traite le type", async () => {
     const { first, second, bob } = await setup();
     const refused = (attempt: () => { unsubscribe(): void }) => {

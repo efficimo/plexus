@@ -1,5 +1,5 @@
 import type { ChannelMessage, Message, Received, RequestOptions, SendOptions } from "./handles.js";
-import type { HandleOptions, Mesh, Recipient } from "./Mesh.js";
+import type { HandleOptions, HandlerChecks, Mesh, Recipient, Registration } from "./Mesh.js";
 import { PlexusValidationError, type StandardSchema, validate } from "./schema.js";
 import {
   derive,
@@ -106,9 +106,15 @@ export interface PinnedMessageMethods<M, T> extends Subscribe<T> {
   send(body: M, options?: SendOptions): Promise<void>;
 }
 
-export interface PinnedRequestMethods<Q, R> {
+/** `T` : la requête reçue, à la forme de la portée. */
+export interface PinnedRequestMethods<Q, R, T = Received<Q>> {
   /** La réponse est validée à l'arrivée : refusée, `PlexusValidationError`. */
   request(body: Q, options?: RequestOptions): Promise<R>;
+  /**
+   * Répond aux requêtes de ce canal venues de ce pair : passe avant le handler du canal pour tous
+   * (`mesh.channel(C).handle`). Mêmes contrôles que lui.
+   */
+  handle(handler: (request: T) => R | Promise<R>): MessageSubscription<T>;
 }
 
 type Open<X, Methods> = [X] extends [never] ? unknown : Methods;
@@ -128,7 +134,7 @@ export type PeerChannel<M = never, Q = never, R = unknown> = { readonly name: st
   M,
   PinnedMessageMethods<M, Received<M>>
 > &
-  Open<Q, PinnedRequestMethods<Q, R>>;
+  Open<Q, PinnedRequestMethods<Q, R, Received<Q>>>;
 
 /**
  * Un canal avec un utilisateur (`user.channel(C)`) : `send` écrit à chacun de ses nœuds,
@@ -138,7 +144,7 @@ export type UserChannel<M = never, Q = never, R = unknown> = { readonly name: st
   M,
   PinnedMessageMethods<M, ChannelMessage<M>>
 > &
-  Open<Q, PinnedRequestMethods<Q, R>>;
+  Open<Q, PinnedRequestMethods<Q, R, ChannelMessage<Q>>>;
 
 /** Les contrats, une fois leurs types effacés : ce que manipulent les portées. */
 type AnyContract = ChannelContract<unknown, unknown, unknown>;
@@ -192,6 +198,15 @@ function subscribeChannel(
   );
 }
 
+/** Les contrôles d'un handler de canal : sa requête avant, sa réponse après. */
+function channelChecks(contract: AnyContract): HandlerChecks {
+  const { request, response } = contract.schemas;
+  return {
+    ...(request && { parse: (message) => withBody(message, validate(request, message.body)) }),
+    ...(response && { check: (value) => validate(response, value) }),
+  };
+}
+
 async function validated(contract: AnyContract, response: Promise<unknown>): Promise<unknown> {
   const schema = contract.schemas.response;
   return schema ? validate(schema, await response) : response;
@@ -237,16 +252,10 @@ export class MeshChannel {
     handler: ChannelHandler<unknown, unknown>,
     options?: HandleOptions,
   ): MessageSubscription<unknown> {
-    const { request, response } = this.contract.schemas;
-    return this.mesh.register(
-      this.name,
-      ({ from, body, route }) => handler({ from, body, route }),
-      options ?? {},
-      {
-        ...(request && { parse: (message) => withBody(message, validate(request, message.body)) }),
-        ...(response && { check: (value) => validate(response, value) }),
-      },
-    ) as MessageSubscription<unknown>;
+    return this.mesh.register(this.name, handler, options ?? {}, {
+      checks: channelChecks(this.contract),
+      shape: this.target.shape,
+    });
   }
 
   subscribe(
@@ -260,6 +269,12 @@ export class MeshChannel {
 export interface PinnedTarget extends ChannelTarget {
   send(type: string, body: unknown, options: SendOptions): Promise<void>;
   request(type: string, body: unknown, options: RequestOptions): Promise<unknown>;
+  /** Enregistre un handler pour ce pair (sa portée est fixée par la poignée). */
+  handle(
+    type: string,
+    handler: (message: never) => unknown,
+    registration: Registration,
+  ): MessageSubscription<unknown>;
 }
 
 /**
@@ -286,6 +301,13 @@ export class PinnedChannel {
   request(body: unknown, options?: RequestOptions): Promise<unknown> {
     const options_ = { ...this.defaults, ...options };
     return validated(this.contract, this.target.request(this.name, body, options_));
+  }
+
+  handle(handler: (request: never) => unknown): MessageSubscription<unknown> {
+    return this.target.handle(this.name, handler, {
+      checks: channelChecks(this.contract),
+      shape: this.target.shape,
+    });
   }
 
   subscribe(

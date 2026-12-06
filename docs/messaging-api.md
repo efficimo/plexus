@@ -1,7 +1,7 @@
 # API de messagerie : des portées et des contrats
 
-> Étapes 1 et 2 livrées (contrats, portée du type, validation, `subscribe` à plat, portées d'un
-> pair et d'un utilisateur) ; l'étape 3 (handlers par pair) est à venir. Elle remplace la section
+> Livrée (contrats, portée du type, validation, `subscribe` à plat, portées d'un pair et d'un
+> utilisateur, handlers par pair). Elle remplace la section
 > « Communications » de la
 > [proposition d'API](./api-proposal.md#communications--directes-et-des-canaux-typés-en-option).
 > Voir aussi la [limite de débit](./rate-limit.md) (option `rate` de `handle`).
@@ -231,4 +231,5 @@ Dans ce dépôt : la démo (`mesh.broadcast`, inchangé) et Constellation (`Mess
 - **Accepter un contrat à la place d'un nom aux portées non typées** (`mesh.send(bob, Search,
   body)`) : peu coûteux, mais deux façons d'écrire la même chose. Écarté pour l'instant.
 - **`peer.handle` pour un nœud qui change de `nodeId`** (nouvel appareil, clé régénérée) : le
-  handler par utilisateur couvre ce cas ; le handler par nœud reste lié à ce nœud.
+  handler par utilisateur couvre ce cas ; le handler par nœud reste lié à ce nœud, même s'il
+  quitte le maillage et revient (`.finally` : `unsubscribe` ou `mesh.close`).

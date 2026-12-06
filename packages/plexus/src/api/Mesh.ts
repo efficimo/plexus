@@ -5,7 +5,14 @@ import type { IdentityStoreMode } from "../identity/stores/detect.js";
 import type { ReadonlyObservable, ReadonlyObservableValue } from "../observable.js";
 import { Plexus } from "../Plexus.js";
 import { checkTypeRate, type TypeRate } from "../rate/limits.js";
-import type { TabLink, TabRole } from "../tabs/protocol.js";
+import {
+  type HandlerScope,
+  handlerKey,
+  handlerKeys,
+  SCOPE_SEPARATOR,
+  type TabLink,
+  type TabRole,
+} from "../tabs/protocol.js";
 import type { Capacity, DropReason, MessageRoute, PlexusEnvelope, Stamps } from "../types.js";
 import {
   type Channel,
@@ -108,9 +115,23 @@ export const NO_HANDLER = "NO_HANDLER";
 export const INVALID = "INVALID";
 
 /** Contrôles d'un handler de canal : la requête avant le handler, sa réponse après. */
-interface HandlerChecks {
+export interface HandlerChecks {
   parse?(message: Message): Promise<Message>;
   check?(response: unknown): Promise<unknown>;
+}
+
+/** Ce qu'un canal ou une portée ajoute à un handler (`Mesh.register`). @internal */
+export interface Registration {
+  checks?: HandlerChecks;
+  /** Absente : pour tous. */
+  scope?: HandlerScope;
+  /** Le message remis au handler et à `.catch`, à la forme de la portée. */
+  shape?: (message: Message) => unknown;
+}
+
+function scopeLabel(scope?: HandlerScope): string {
+  if (!scope) return "";
+  return "node" in scope ? ` for node ${scope.node}` : ` for user ${scope.user}`;
 }
 
 function errorPayload(error: unknown): { error: string } {
@@ -141,9 +162,16 @@ export class Mesh {
   private sharedTrust = "";
   private readonly messages$: MessageFeed;
   private readonly errors$ = new Observable<{ context: string; error: unknown }>();
+  /** Par clé (`handlerKey` : type et portée). */
   private readonly handlers = new Map<
     string,
-    { handler: RequestHandler; subscription: Subscription; checks: HandlerChecks; rate?: TypeRate }
+    {
+      handler: (message: unknown) => unknown;
+      subscription: Subscription<unknown>;
+      checks: HandlerChecks;
+      shape: (message: Message) => unknown;
+      rate?: TypeRate;
+    }
   >();
   private readonly subscriptions: SubscriptionInterface[];
   private readonly avoid: string[];
@@ -176,6 +204,7 @@ export class Mesh {
       this.keyHolder,
       report,
       this.messages$,
+      (type, handler, registration) => this.register(type, handler, {}, registration),
     );
     this.peers = this.directory.peers$;
     this.users = this.directory.users$;
@@ -240,12 +269,15 @@ export class Mesh {
           handled.then(reply, (error) => fail(errorPayload(error)));
           return;
         }
-        const entry = this.handlers.get(stamps.type);
+        // Le plus précis répond : le handler de ce nœud, de son utilisateur, puis de tous.
+        const entry = handlerKeys(stamps.type, stamps.from, user?.userId)
+          .map((key) => this.handlers.get(key))
+          .find((found) => found !== undefined);
         if (!entry) {
           fail({ error: NO_HANDLER, type: stamps.type });
           return;
         }
-        const { handler, subscription, checks } = entry;
+        const { handler, subscription, checks, shape } = entry;
         const received = {
           from: this.sender(stamps, user?.userId, route),
           type: stamps.type,
@@ -259,21 +291,28 @@ export class Mesh {
           } catch (error) {
             if (error instanceof PlexusValidationError) {
               fail({ error: INVALID, type: stamps.type });
-              subscription.fail({ kind: "invalid", message: received, issues: error.issues });
+              subscription.fail({
+                kind: "invalid",
+                message: shape(received),
+                issues: error.issues,
+              });
             } else {
               fail(errorPayload(error));
             }
             return;
           }
-          const crossed = crossedError(message);
-          if (crossed) subscription.fail(crossed);
+          // Le handler et `.catch` voient le message à la forme de leur portée.
+          const shaped = shape(message);
+          if (message.route.crossed.length > 0) {
+            subscription.fail({ kind: "crossed", message: shaped, crossed: message.route.crossed });
+          }
           try {
-            const response = await handler(message);
+            const response = await handler(shaped);
             // La réponse du handler est validée avant de partir : son bug, attrapé ici.
             reply(checks.check ? await checks.check(response) : response);
           } catch (error) {
             fail(errorPayload(error));
-            subscription.fail({ kind: "handler", message, error });
+            subscription.fail({ kind: "handler", message: shaped, error });
           }
         })();
       }),
@@ -341,62 +380,78 @@ export class Mesh {
   }
 
   /**
-   * Répond aux requêtes de type `type`. Un seul handler par type ; une requête sans handler
-   * échoue aussitôt côté appelant (`PlexusRemoteError`, `{ error: "NO_HANDLER" }`). Entre
-   * onglets d'un navigateur, la requête va au plus ancien onglet qui traite ce type.
+   * Répond aux requêtes de type `type` de tous. Un seul handler par type ; une requête sans
+   * handler échoue aussitôt côté appelant (`PlexusRemoteError`, `{ error: "NO_HANDLER" }`).
+   * `peer.handle` et `user.handle` passent avant lui pour leur pair. Entre onglets d'un
+   * navigateur, la requête va au plus ancien onglet qui a le handler le plus précis.
    */
   handle<T = unknown, R = unknown>(
     type: string,
     handler: RequestHandler<T, R>,
     options: HandleOptions = {},
   ): MessageSubscription<Message<T>> {
-    return this.register(type, handler as RequestHandler, options) as MessageSubscription<
-      Message<T>
-    >;
+    return this.register(type, handler, options) as MessageSubscription<Message<T>>;
   }
 
   /**
-   * `handle`, avec les contrôles d'un canal : un corps refusé fait échouer la requête (`INVALID`)
-   * et arrive dans `.catch` (`invalid`) ; une réponse refusée, dans `.catch` (`handler`).
+   * `handle`, avec ce qu'y ajoutent les canaux et les portées : les contrôles d'un contrat (un
+   * corps refusé fait échouer la requête, `INVALID`, et arrive dans `.catch`, `invalid` ; une
+   * réponse refusée, dans `.catch`, `handler`), la portée (un nœud, un utilisateur) et la forme
+   * du message remis au handler et à `.catch`.
    * @internal
    */
   register(
     type: string,
-    handler: RequestHandler,
+    handler: (message: never) => unknown,
     options: HandleOptions,
-    checks: HandlerChecks = {},
-  ): MessageSubscription {
+    { checks = {}, scope, shape = (message) => message }: Registration = {},
+  ): MessageSubscription<unknown> {
     if (type.startsWith(RESERVED_PREFIX)) {
       throw new PlexusStateError(`"${RESERVED_PREFIX}" types are reserved`);
     }
-    if (this.handlers.has(type)) {
-      throw new PlexusStateError(`A handler is already registered for "${type}"`);
+    if (type.includes(SCOPE_SEPARATOR)) {
+      throw new PlexusStateError("A message type cannot contain U+0000");
+    }
+    const key = handlerKey(type, scope);
+    if (this.handlers.has(key)) {
+      throw new PlexusStateError(
+        `A handler is already registered for "${type}"${scopeLabel(scope)}`,
+      );
     }
     if (options.rate) checkTypeRate(type, options.rate);
     const declaration = {
       exclusive: options.exclusive ?? false,
       ...(options.rate && { rate: { ...options.rate } }),
     };
-    const declared = this.tabs?.register(type, declaration);
-    const subscription: Subscription = new Subscription(
+    const declared = this.tabs?.register(key, declaration);
+    const subscription: Subscription<unknown> = new Subscription<unknown>(
       {},
       () => {
-        if (this.handlers.get(type)?.subscription !== subscription) return;
-        this.handlers.delete(type);
+        if (this.handlers.get(key)?.subscription !== subscription) return;
+        this.handlers.delete(key);
         declared?.unsubscribe();
         if (!this.tabs && declaration.rate) this.publishRates();
       },
       (context, error) => this.errors$.next({ context, error }),
     );
-    this.handlers.set(type, { handler, subscription, checks, rate: declaration.rate });
+    this.handlers.set(key, {
+      handler: handler as (message: unknown) => unknown,
+      subscription,
+      checks,
+      shape,
+      rate: declaration.rate,
+    });
     if (!this.tabs && declaration.rate) this.publishRates();
     return subscription;
   }
 
-  /** Sans onglets, le nœud est ici : ses limites par type suivent les handlers de ce `Mesh`. */
+  /**
+   * Sans onglets, le nœud est ici : ses limites par type suivent les handlers de ce `Mesh` (ceux
+   * pour tous : une portée n'a pas de limite propre).
+   */
   private publishRates(): void {
     const rates: Record<string, TypeRate> = {};
-    for (const [type, { rate }] of this.handlers) if (rate) rates[type] = rate;
+    for (const [key, { rate }] of this.handlers) if (rate) rates[key] = rate;
     this.port.setTypeRates?.(rates);
   }
 

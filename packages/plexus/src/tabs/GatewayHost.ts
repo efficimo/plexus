@@ -11,6 +11,7 @@ import {
   type GatewayFrame,
   type HandlerDeclaration,
   type HandlerRegistry,
+  handlerKeys,
   isFrame,
   type NodeSnapshot,
   type Operation,
@@ -249,7 +250,13 @@ export class GatewayHost {
       const invite = typeof secret === "string" ? this.invites.get(secret) : undefined;
       return invite && this.tabs.has(invite.tabId) ? invite.tabId : this.options.tabId;
     }
-    return this.ordered().find(([, tab]) => tab.handlers.has(type))?.[0];
+    // Le handler le plus précis l'emporte (nœud, utilisateur, tous), puis l'onglet le plus ancien.
+    const tabs = this.ordered();
+    for (const key of handlerKeys(type, request.stamps.from, request.user?.userId)) {
+      const found = tabs.find(([, tab]) => tab.handlers.has(key));
+      if (found) return found[0];
+    }
+    return undefined;
   }
 
   private dispatch(request: IncomingRequest): void {

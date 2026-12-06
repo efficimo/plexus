@@ -236,17 +236,28 @@ await bob.channel(Chat).send({ text: "On all your devices" });
 bob.channel(Chat).subscribe(({ from, body }) => …); // `from`: which of their nodes
 ```
 
-| Scope             | `send` / `request` | `subscribe` receives   |
-| ----------------- | ------------------ | ---------------------- |
-| `mesh`            | `(to, type, body)` | `{ from, type, body }` |
-| `peer`            | `(type, body)`     | `{ type, body }`       |
-| `user`            | `(type, body)`     | `{ from, type, body }` |
-| `mesh.channel(C)` | `(to, body)`       | `{ from, body }`       |
-| `peer.channel(C)` | `(body)`           | `{ body }`             |
-| `user.channel(C)` | `(body)`           | `{ from, body }`       |
+| Scope             | `send` / `request` | `subscribe` and `handle` receive |
+| ----------------- | ------------------ | -------------------------------- |
+| `mesh`            | `(to, type, body)` | `{ from, type, body }`           |
+| `peer`            | `(type, body)`     | `{ type, body }`                 |
+| `user`            | `(type, body)`     | `{ from, type, body }`           |
+| `mesh.channel(C)` | `(to, body)`       | `{ from, body }`                 |
+| `peer.channel(C)` | `(body)`           | `{ body }`                       |
+| `user.channel(C)` | `(body)`           | `{ from, body }`                 |
 
-Every received message also has `route`. Requests are answered by `mesh.handle` and
-`mesh.channel(C).handle`.
+Every received message also has `route`.
+
+A request is answered by the most precise handler of its type: the one of the node that sent it
+(`peer.handle`, `peer.channel(C).handle`), then the one of its user (`user.handle`,
+`user.channel(C).handle`), then the one for everyone (`mesh.handle`, `mesh.channel(C).handle`);
+with none, the caller gets `NO_HANDLER`. One handler per type and per scope. `exclusive` and
+`rate` stay options of the type, on `mesh.handle` only.
+
+```typescript
+mesh.handle("quota", () => 10);
+bob.handle("quota", () => 100); // all of bob's nodes, also those joining later
+peer.handle("quota", () => 0); // this node only, even if it leaves and comes back
+```
 
 ### Message errors: `subscribe(…).catch(…).finally(…)`
 
@@ -548,11 +559,12 @@ const mesh = await Plexus.connect(lobby, { restore: { backup, passphrase: "passp
 A browser is a single node, whatever the number of open tabs: one node key, one `nodeId`, one set
 of WebRTC links. The first tab takes a Web Lock and holds the node (`mesh.me.role` is
 `"gateway"`); the others (`"satellite"`) go through it over a `BroadcastChannel`. Every tab gets
-the same API: `peers`, `users`, `messages`, `send`, `request`, `handle`…
+the same API: `peers`, `users`, `subscribe`, `send`, `request`, `handle`…
 
 - A message received by the node reaches every tab; each one delivers it to its own subscribers.
 - A response goes back to the tab that sent the request.
-- A request goes to the oldest tab that `handle`s its type; with none, the caller gets
+- A request goes to the oldest tab with the most precise handler (node, then user, then
+  everyone): one tab can answer bob while another answers everyone. With none, the caller gets
   `NO_HANDLER` at once.
 
 Tabs are not addressable from the mesh: channel names do that. A well-known name (`chat`) is a
