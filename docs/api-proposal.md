@@ -306,6 +306,10 @@ un `nodeId`, un jeu de connexions WebRTC. Un onglet porte le nœud (le **gateway
 
 ## Communications : directes, et des canaux typés en option
 
+> Remplacé par [l'API de messagerie par portées](./messaging-api.md) : `subscribe` à plat, canal
+> ouvert avec un pair, contrats qui typent message, requête et réponse. La section ci-dessous
+> décrit l'API livrée aujourd'hui.
+
 L'usage direct suffit pour tout ; rien n'oblige à déclarer quoi que ce soit avant d'échanger.
 
 ```ts

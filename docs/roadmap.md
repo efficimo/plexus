@@ -51,3 +51,9 @@ verrou Web Locks, que le navigateur libère seul à la fermeture ou au plantage 
 Conception : [rate-limit.md](./rate-limit.md). Découpée en quatre PR : seaux et limites à
 l'arrivée et aux relais, presets ; annonce et file de l'émetteur ; surcharges par type et par pair ;
 avis `slowDown` et refus temporaire du voisin récidiviste.
+
+## Messagerie par portées
+
+Conception : [messaging-api.md](./messaging-api.md). Quatre portées (maillage, pair, canal, canal
+d'un pair), contrats `defineChannel` qui typent message, requête et réponse. Découpée en trois
+PR : contrats et portée du type ; portées d'un pair ; handlers par pair.

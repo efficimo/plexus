@@ -104,6 +104,7 @@ each one reaches the opposite node through a relay (`relayé`, `via …`).
 | One node per browser, shared by its tabs (Web Locks election)                              | ✅         |
 | Gateway handover when the tab holding the node closes                                      | ✅         |
 | Message errors per stream: `subscribe(…).catch(…).finally(…)`                              | ✅         |
+| Scoped messaging (mesh, peer, channel, peer channel), typed request/response contracts     | ⏳ planned |
 | Cryptographic identity (`nodeId` = public key fingerprint), signed presence and signalling | ✅         |
 | Users: `userId` = user key fingerprint, certified nodes, signed public profile             | ✅         |
 | End-to-end encryption of addressed messages, even through relays                           | ✅         |
