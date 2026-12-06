@@ -161,6 +161,8 @@ export const RouteAdvertSchema = z.object({
   seq: z.number(),
   /** Débit que la destination accepte de chaque utilisateur : l'émetteur règle le sien dessus. */
   limits: z.optional(AnnouncedLimitsSchema),
+  /** Connexions directes que la destination peut encore accepter (signalisation par le maillage). */
+  freeSlots: z.optional(count()),
   issuedAt: timestamp(),
   signature: signature(),
 });

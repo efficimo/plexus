@@ -92,6 +92,8 @@ each one reaches the opposite node through a relay (`relayé`, `via …`).
 | Feature                                                                                    | Status     |
 | ------------------------------------------------------------------------------------------ | ---------- |
 | Discovery through one or several lobbies, addressed WebRTC signalling                      | ✅         |
+| WebRTC signalling through the mesh (end-to-end encrypted); the lobby is optional           | ✅         |
+| First link without a lobby: signed offer and answer carried by the application             | ⏳ planned |
 | Direct WebRTC connections, reconnection of a restarted peer                                | ✅         |
 | `send` / `broadcast` / `request`, directly or through relays                               | ✅         |
 | Multi-hop routing (distance-vector, route adverts signed by the destination)               | ✅         |
@@ -105,7 +107,7 @@ each one reaches the opposite node through a relay (`relayé`, `via …`).
 | One node per browser, shared by its tabs (Web Locks election)                              | ✅         |
 | Gateway handover when the tab holding the node closes                                      | ✅         |
 | Message errors per stream: `subscribe(…).catch(…).finally(…)`                              | ✅         |
-| Scoped messaging (mesh, peer, channel, peer channel), typed request/response contracts     | ⏳ planned |
+| Scoped messaging (mesh, peer, user, channels), typed request/response contracts            | ✅         |
 | Cryptographic identity (`nodeId` = public key fingerprint), signed presence and signalling | ✅         |
 | Users: `userId` = user key fingerprint, certified nodes, signed public profile             | ✅         |
 | End-to-end encryption of addressed messages, even through relays                           | ✅         |
@@ -316,6 +318,7 @@ const mesh = await Plexus.connect(
     transport: { iceServers }, // or a PeerTransport
     limits: { maxDirect: 8, maxHops: 16 },
     tabs: "gateway", // or "independent": one node per tab
+    meshSignaling: true, // propose direct links through the mesh (default)
     timing: { requestTimeoutMs: 10_000 },
   },
 );
@@ -325,6 +328,19 @@ mesh.storage; // where the keys live: { user: "indexeddb" | "encrypted" | "memor
 Lobby rhythm belongs to the lobby: `HttpLobby.create(url, { headers, announceIntervalMs,
 discoveryIntervalMs, signalPollIntervalMs })`. `MultiLobby` removes the single point of failure:
 an operation only fails when every lobby fails, partial failures go to `diagnostics.errors`.
+
+#### Signalling through the mesh, and no lobby at all
+
+Once linked, a node proposes direct links to the nodes it already reaches through relays, without
+the lobby: offer, answer and refusal travel as addressed messages (`plexus:signal`), encrypted end
+to end, so relays never see the ICE candidates. The same rules apply as through the lobby — the
+smaller `nodeId` proposes, `accept` on both sides — and route adverts carry the free slots of their
+node, so a full node is left alone. A node with a single direct neighbour proposes links at once,
+not to depend on it. `meshSignaling: false` turns this off.
+
+The lobby is then optional: `Plexus.connect(options)` starts a node alone, until a first link is
+opened otherwise (see [docs/link-join.md](docs/link-join.md)). Without a lobby, a node that
+restarts on its own needs a new first link to come back.
 
 ### Diagnostics
 

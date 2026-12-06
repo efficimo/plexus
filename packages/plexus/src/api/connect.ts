@@ -56,6 +56,8 @@ export interface ConnectOptions {
    * utilisateur sans nouvelle invitation. Refusé si ce navigateur détient déjà une clé utilisateur.
    */
   invite?: string;
+  /** Proposer des liens directs par le maillage, sans passer par le lobby (défaut : `true`). */
+  meshSignaling?: boolean;
   /** Code court à comparer avec celui de l'invitant (option `confirm` de `inviteDevice`). */
   onInviteCode?: (code: string) => void;
   /** Contrôle d'accès : appelé avant d'ouvrir un lien direct. Défaut : tout pair authentifié. */
@@ -213,7 +215,10 @@ function seenStorageFor(options: ConnectOptions): SeenStorage | undefined {
 }
 
 /** Voir `Plexus.connect`. */
-export async function connect(lobby: Lobby, options: ConnectOptions = {}): Promise<Mesh> {
+export async function connect(
+  lobby: Lobby | undefined,
+  options: ConnectOptions = {},
+): Promise<Mesh> {
   const environment = tabEnvironment(options);
   if (!environment) {
     const node = await startNode(lobby, options);
@@ -236,7 +241,7 @@ export async function connect(lobby: Lobby, options: ConnectOptions = {}): Promi
  * porte (`satellite`) — et le reprend si cet onglet-là se ferme.
  */
 async function connectTab(
-  lobby: Lobby,
+  lobby: Lobby | undefined,
   environment: TabEnvironment,
   options: ConnectOptions,
 ): Promise<Mesh> {
@@ -361,7 +366,7 @@ interface NodeStart {
  * (`browserNode`).
  */
 async function startNode(
-  lobby: Lobby,
+  lobby: Lobby | undefined,
   options: ConnectOptions,
   browserNode = false,
 ): Promise<NodeStart> {
@@ -397,6 +402,7 @@ async function startNode(
   const base = {
     identity: nodeIdentity,
     lobby,
+    ...(options.meshSignaling !== undefined && { meshSignaling: options.meshSignaling }),
     ...(isTransport(transport) ? { transport } : { iceServers: transport?.iceServers }),
     acceptPeer: options.accept,
     ...options.limits,
