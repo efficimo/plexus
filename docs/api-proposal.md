@@ -379,7 +379,7 @@ await Plexus.connect(lobby, {
   accept: (candidate) => team.has(candidate.userId),     // ex-acceptPeer
   avoid: ["…"],                                          // nœuds à éviter par défaut
   transport: { iceServers: […] },                        // ou un PeerTransport
-  limits: { maxDirect: 8, maxHops: 16 },
+  limits: { maxDirect: 8, maxHops: 16, rate: { perOrigin: { messages: 50 } } }, // voir rate-limit.md
   tabs: "gateway",                                       // ou "independent" : un nœud par onglet
   timing: { requestTimeoutMs: 10_000, pendingTtlMs: 30_000 /* … */ }, // rythmes de lobby : voir HttpLobby
 });
@@ -483,6 +483,15 @@ simulés dans un même processus.
   quand l'application les fournit) : la démo l'affiche.
 - **Constellation** prend un `Mesh` : `usePeers`, `useUsers`, `useCapacity` ; `useNodes` disparaît.
   Le relais (`via`) d'un nœud joint indirectement est lu sur `mesh.port.nodes`.
+
+## Limite de débit par pair
+
+Conception dans [rate-limit.md](./rate-limit.md) : seaux à jetons par voisin direct (avant toute
+vérification de signature) et par utilisateur émetteur (`userId`, après), appliqués aux relais
+comme à l'arrivée ; seau commun aux utilisateurs étrangers contre l'attaque Sybil ; limites
+annoncées dans l'annonce de route signée, pour que l'émetteur honnête règle son débit avant tout
+refus. Active par défaut (`rate: false` pour la couper). Une limite par type surcharge la
+configuration globale : option de `handle` / `channel` > `rate.types` > `perOrigin`.
 
 ## Questions ouvertes
 

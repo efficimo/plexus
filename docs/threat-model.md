@@ -81,6 +81,14 @@ données.
 
 ## Menaces ouvertes
 
+### Inondation par un nœud (DoS)
+
+Rien ne borne aujourd'hui le nombre de messages qu'un nœud envoie : il peut saturer ses voisins,
+le CPU de qui vérifie ses signatures et, par `broadcast`, tout le maillage. Défense prévue :
+une **limite de débit par pair**, voir [rate-limit.md](./rate-limit.md) — par voisin direct avant
+toute vérification, par utilisateur émetteur après, à chaque relais ; un seau commun aux
+utilisateurs étrangers borne ce que gagnent mille fausses identités.
+
 ### Trou noir (black hole) et trou gris
 
 Un relais annonce des routes très courtes vers beaucoup de nœuds, attire le trafic, puis le jette
@@ -134,7 +142,8 @@ Défenses, de la plus forte à la plus ouverte :
    (invitation). Cela permet d'élargir le réseau sans liste centrale.
 3. **Pour un réseau ouvert :** une preuve de travail à la création de l'identité, une limite de
    débit par IP au lobby, et un nombre maximal de connexions directes venant d'identités jamais
-   vues. Ces mesures ralentissent l'attaque sans la bloquer.
+   vues. Ces mesures ralentissent l'attaque sans la bloquer. Le seau des étrangers de la
+   [limite de débit](./rate-limit.md) borne le trafic que ces identités font passer.
 
 Le point d'extension existe : `acceptPeer({ nodeId, userId, publicKey }) => boolean | Promise<boolean>`,
 appelé avant chaque lien direct. L'application y branche la stratégie de son choix. Il ne filtre
@@ -237,4 +246,5 @@ ce navigateur.
 | Fait             | Confidentialité | Corps chiffré de bout en bout (ECIES) pour tout message adressé             |
 | Chiffrement      | Broadcasts      | Clé de groupe fournie par l'application                                     |
 | Contrôle d'accès | Sybil           | Identités parrainées, filtrage des messages relayés                         |
+| Robustesse       | Inondation      | Limite de débit par voisin et par utilisateur, seau des étrangers           |
 | Robustesse       | Trou gris, DoS  | Redondance de chemins, plusieurs lobbys, partage de réputation pondéré      |
