@@ -260,33 +260,49 @@ Ici la clé utilisateur voyage, chiffrée. C'est le recours, pas le chemin norma
 ## Plusieurs onglets : un gateway par navigateur
 
 Un navigateur est **un seul nœud**, quel que soit le nombre d'onglets ouverts : une clé de nœud,
-un `nodeId`, un jeu de connexions WebRTC. Les onglets élisent l'un d'eux, le plus ancien, qui
-porte le nœud (le **gateway**) ; les autres (**satellites**) passent par lui via un
-`BroadcastChannel`. Notes de conception : [feuille de route](./roadmap.md).
+un `nodeId`, un jeu de connexions WebRTC. Un onglet porte le nœud (le **gateway**) ; les autres
+(**satellites**) passent par lui.
 
+- **Élection par Web Locks.** Chaque onglet demande le verrou `<namespace>-gateway`
+  (`navigator.locks.request`) : celui qui l'obtient est le gateway et le garde tant qu'il vit. À
+  sa fermeture, ou s'il plante, le navigateur libère le verrou et le donne à l'onglet qui
+  l'attend depuis le plus longtemps. Ni battement de cœur, ni horodatage, ni délai de détection.
+  Sans Web Locks ou sans `BroadcastChannel`, `connect` se replie sur `tabs: "independent"`.
 - **Même API dans tous les onglets.** `connect` renvoie un `mesh` identique, que l'onglet soit
-  gateway ou satellite : mêmes `peers`, `users`, `messages`, mêmes `send` et `request`. Le gateway
-  diffuse son état aux satellites (instantané puis changements) ; un satellite qui envoie confie
-  le message au gateway, qui le chiffre et le signe. `mesh.me.role` n'est là que pour qui veut le
+  gateway ou satellite : mêmes `peers`, `users`, `messages`, mêmes `send` et `request`. La façade
+  ne voit le nœud que par un `MeshPort` (`mesh.port`) : `Plexus` sur le gateway, un proxy sur
+  `BroadcastChannel` (`<namespace>-tabs`) chez un satellite. Le gateway envoie à chaque satellite
+  un instantané (nœuds, utilisateurs, capacité, profil) puis les changements ; il chiffre, signe
+  et envoie pour lui. `mesh.me.role` (`"gateway"` ou `"satellite"`) n'est là que pour qui veut le
   savoir.
-- **Livraison entre onglets** :
-  - un message reçu (`messages`, canaux) est livré à **tous** les onglets ;
+- **Livraison entre onglets : par canal.** Chaque onglet déclare au gateway les types qu'il
+  écoute (`messages`, `channel(…).messages`) et ceux qu'il traite (`handle`) :
+  - un message reçu va aux onglets qui écoutent son type ;
   - une réponse va au **seul onglet** qui a fait la requête ;
   - une requête reçue est traitée par **un seul onglet** : le plus ancien qui a un `handle` pour
-    ce type, pour qu'elle n'obtienne qu'une réponse. Sans handler dans aucun onglet, elle échoue
-    aussitôt côté appelant.
-- **Passation.** Quand le gateway se ferme (ou passe en arrière-plan, passation préventive), un
-  satellite est élu et rouvre le nœud avec la même clé : même `nodeId`, les pairs voient le même
-  nœud revenir et remplacent l'ancien lien, comme pour un onglet rechargé aujourd'hui. Les
-  requêtes en vol à ce moment-là peuvent échouer par délai dépassé ; les messages en attente de
-  route sont transmis avec l'instantané.
+    ce type. Sans handler dans aucun onglet, elle échoue aussitôt côté appelant (`NO_HANDLER`).
+- **Viser un onglet sans l'adresser.** Un pair distant ne connaît que le `nodeId` : les onglets
+  ne sont pas adressables. Le nom du canal fait le travail. Un nom connu de tous (`chat`) donne un
+  canal **global au nœud** ; un nom unique (`edit:${sessionId}`), ouvert par un seul onglet et
+  transmis au pair dans une première requête, donne un canal **propre à cet onglet**. Fermer
+  l'onglet ferme le canal : la requête suivante reçoit `NO_HANDLER`, jamais un autre onglet.
+  `handle(type, handler, { exclusive: true })` refuse l'ouverture si un autre onglet traite déjà
+  ce type. Le nom n'est pas un secret : le handler vérifie `from` comme d'habitude.
+- **Passation.** Le nouveau gateway rouvre le nœud avec la même clé : même `nodeId`, les pairs
+  voient le même nœud revenir et remplacent l'ancien lien, comme pour un onglet rechargé. Les
+  satellites redéclarent leurs canaux et reçoivent un nouvel instantané ; les poignées (`Peer`,
+  `User`, `Me`) restent les mêmes objets. Une requête en vol à ce moment-là échoue explicitement
+  (`PlexusStateError`), elle n'est ni rejouée ni perdue en silence. Passation préventive sur
+  `visibilitychange` en option.
+- **Une clé de nœud par navigateur** (`<namespace>-node`), au lieu d'une par onglet : le passage
+  au gateway change une fois le `nodeId` des onglets, pas le `userId`. Un appareil invité se
+  recertifie seul, par sa délégation.
 - **Le piège des clés partagées disparaît.** Deux onglets ne font jamais tourner deux nœuds avec
-  la même clé : l'élection l'empêche. Avec `tabs: "independent"` (un nœud par onglet, gateway
+  la même clé : le verrou l'empêche. Avec `tabs: "independent"` (un nœud par onglet, gateway
   désactivé), `connect` donne à chaque onglet sa propre clé de nœud. Le piège ne revient que si
   l'application fournit elle-même la même clé de nœud à plusieurs onglets dans ce mode.
-- **En attendant le gateway**, `connect` garde le comportement de la démo : une clé de nœud par
-  onglet, stable au rechargement (`sessionStorage`). Le passage au gateway changera le `nodeId`
-  des onglets, pas le `userId`.
+- **En attendant le gateway**, `connect` garde une clé de nœud par onglet, stable au
+  rechargement (`sessionStorage`).
 
 ## Communications : directes, et des canaux typés en option
 
@@ -398,18 +414,22 @@ montre que nos interfaces (`subscribe`, `getValue`), l'application n'a pas à l'
 5. `diagnostics`, options regroupées, `@efficimo/observable` en dépendance, README réécrit.
 6. Appareils : `inviteDevice` / `connect({ invite })`, `exportBackup` / `connect({ restore })`,
    `setProfile` relayé par un appareil qui détient la clé utilisateur.
-7. Gateway par navigateur : élection, état et messages relayés aux satellites, passation, clé
-   de nœud par navigateur. Jusque-là, les étapes 2 à 6 tournent avec une clé de nœud par onglet.
+7. Gateway par navigateur, en trois PR :
+   1. `MeshPort` : la façade et Constellation ne voient plus le nœud que par lui (`mesh.port`) ;
+   2. élection, gateway et satellites, registre des canaux par onglet, clé de nœud par
+      navigateur, `me.role`, `tabs: "independent"` ;
+   3. passation, requêtes en vol qui échouent explicitement, `visibilitychange`, démo.
 
-Les étapes 1 à 5 ont été livrées ensemble, la 6 à part ; la 7 sera une PR autonome, testée sur
-le maillage en mémoire.
+Les étapes 1 à 5 ont été livrées ensemble, la 6 à part ; la 7 est testée avec plusieurs onglets
+simulés dans un même processus.
 
 ## Écarts avec l'implémentation
 
 - **`Mesh` est une classe distincte** de `Plexus` (question « Nom » tranchée) : `Plexus.connect`
-  retourne un `Mesh`, qui enveloppe un `Plexus` accessible par `mesh.plexus`. `new Mesh(plexus,
-  { userIdentity })` donne les poignées à qui construit son nœud à la main. Les flux bas niveau
-  (`nodes`, `onMessageReceived`, `onRequest`…) restent sur `Plexus`, non dépréciés.
+  retourne un `Mesh`, qui ne voit son nœud que par un `MeshPort` (`mesh.port`) : les membres de
+  `Plexus` dont la façade a besoin. `mesh.plexus` donne le `Plexus` lui-même quand il y en a un.
+  `new Mesh(plexus, { userIdentity })` donne les poignées à qui construit son nœud à la main. Les
+  flux bas niveau (`nodes`, `onMessageReceived`, `onRequest`…) restent sur `Plexus`, non dépréciés.
 - **Pas de `Symbol.asyncDispose`** : la cible `ES2022` ne le déclare pas. `close()` seulement.
 - **Pas de `mesh.me.role`** : il n'a de sens qu'avec le gateway (étape 7).
 - **`exportBackup` et `connect({ restore })`** sont arrivés à l'étape 2, avant le reste de
@@ -436,12 +456,10 @@ le maillage en mémoire.
 - **`mesh.storage`** indique où sont les clés (`indexeddb`, `encrypted`, `memory`, ou `provided`
   quand l'application les fournit) : la démo l'affiche.
 - **Constellation** prend un `Mesh` : `usePeers`, `useUsers`, `useCapacity` ; `useNodes` disparaît.
-  Le relais (`via`) d'un nœud joint indirectement est lu sur `mesh.plexus.nodes`.
+  Le relais (`via`) d'un nœud joint indirectement est lu sur `mesh.port.nodes`.
 
 ## Questions ouvertes
 
-- **Onglets et requêtes** : faut-il laisser l'application choisir l'onglet qui traite une requête
-  (par exemple l'onglet visible), plutôt que le plus ancien ?
 - **Appareil perdu** : sans révocation (limite déjà notée dans le modèle de menaces), un appareil
   volé reste certifié. Faut-il des certificats à durée limitée, renouvelés automatiquement par un
   appareil qui détient la clé utilisateur ?
