@@ -17,7 +17,17 @@ import {
   type User,
 } from "./handles.js";
 import type { MeshPort } from "./port.js";
-import { type StandardSchema, validate } from "./schema.js";
+import { PlexusValidationError, type StandardSchema, validate } from "./schema.js";
+import {
+  type MessageError,
+  MessageFeed,
+  type MessageObserver,
+  type MessageStream,
+  type MessageSubscription,
+  observerOf,
+  type Report,
+  Subscription,
+} from "./stream.js";
 
 /** Traite une requête : la valeur retournée répond, une exception fait échouer la requête. */
 export type RequestHandler<T = unknown, R = unknown> = (request: Message<T>) => R | Promise<R>;
@@ -89,14 +99,21 @@ export class Mesh {
   readonly peers: ReadonlyObservableValue<Peer[]>;
   readonly users: ReadonlyObservableValue<User[]>;
   readonly me: Me;
-  readonly messages: ReadonlyObservable<Message>;
+  /**
+   * Tous les messages reçus (hors requêtes, voir `handle`). `.catch` reçoit ce qui est arrivé à
+   * des messages de tous types : `crossed`, `dropped`.
+   */
+  readonly messages: MessageStream;
   readonly diagnostics: Diagnostics;
   readonly storage: StorageModes;
 
   private readonly directory: Directory;
-  private readonly messages$ = new Observable<Message>();
+  private readonly messages$: MessageFeed;
   private readonly errors$ = new Observable<{ context: string; error: unknown }>();
-  private readonly handlers = new Map<string, RequestHandler>();
+  private readonly handlers = new Map<
+    string,
+    { handler: RequestHandler; subscription: Subscription; parse?: Parse }
+  >();
   private readonly subscriptions: SubscriptionInterface[];
   private readonly avoid: string[];
   private readonly keyHolder?: KeyHolder;
@@ -119,7 +136,9 @@ export class Mesh {
         tabs?.claimInvite(secret, expiresAt),
       );
     const role = tabs?.role ?? new ObservableValue<TabRole>("gateway");
-    this.directory = new Directory(port, { avoid: this.avoid }, role, this.keyHolder);
+    const report: Report = (context, error) => this.errors$.next({ context, error });
+    this.messages$ = new MessageFeed(report);
+    this.directory = new Directory(port, { avoid: this.avoid }, role, this.keyHolder, report);
     this.peers = this.directory.peers$;
     this.users = this.directory.users$;
     this.me = this.directory.me;
@@ -137,6 +156,22 @@ export class Mesh {
         const message = { from, type: stamps.type, body, route };
         from.messages$.next(message);
         this.messages$.next(message);
+        const crossed = crossedError(message);
+        if (crossed) {
+          from.messages$.fail(crossed);
+          this.messages$.fail(crossed);
+        }
+      }),
+      port.onMessageDropped.subscribe(({ stamps, reason }) => {
+        // Seulement ce qui m'était destiné : pas mes propres envois, ni ce que je relayais.
+        const mine = stamps.to === this.me.nodeId || stamps.to === "broadcast";
+        if (!mine || stamps.from === this.me.nodeId) return;
+        this.messages$.fail({
+          kind: "dropped",
+          type: stamps.type,
+          claimedFrom: stamps.from,
+          reason,
+        });
       }),
       port.onRequest.subscribe(({ stamps, body, user, route, reply, fail }) => {
         if (stamps.type.startsWith(RESERVED_PREFIX)) {
@@ -149,15 +184,38 @@ export class Mesh {
           handled.then(reply, (error) => fail(errorPayload(error)));
           return;
         }
-        const handler = this.handlers.get(stamps.type);
-        if (!handler) {
+        const entry = this.handlers.get(stamps.type);
+        if (!entry) {
           fail({ error: NO_HANDLER, type: stamps.type });
           return;
         }
-        const from = this.sender(stamps, user?.userId, route);
-        Promise.resolve()
-          .then(() => handler({ from, type: stamps.type, body, route }))
-          .then(reply, (error) => fail(errorPayload(error)));
+        const { handler, subscription, parse } = entry;
+        const received = {
+          from: this.sender(stamps, user?.userId, route),
+          type: stamps.type,
+          body,
+          route,
+        };
+        void (async () => {
+          let message: Message = received;
+          try {
+            if (parse) message = await parse(received);
+          } catch (error) {
+            fail(errorPayload(error));
+            if (error instanceof PlexusValidationError) {
+              subscription.fail({ kind: "invalid", message: received, issues: error.issues });
+            }
+            return;
+          }
+          const crossed = crossedError(message);
+          if (crossed) subscription.fail(crossed);
+          try {
+            reply(await handler(message));
+          } catch (error) {
+            fail(errorPayload(error));
+            subscription.fail({ kind: "handler", message, error });
+          }
+        })();
       }),
     ];
   }
@@ -221,7 +279,21 @@ export class Mesh {
     type: string,
     handler: RequestHandler<T, R>,
     options: HandleOptions = {},
-  ): SubscriptionInterface {
+  ): MessageSubscription<T> {
+    return this.register(type, handler as RequestHandler, options) as MessageSubscription<T>;
+  }
+
+  /**
+   * `handle`, avec une validation du corps avant le handler (canaux typés) : un corps refusé fait
+   * échouer la requête et arrive dans `.catch` (`invalid`).
+   * @internal
+   */
+  register(
+    type: string,
+    handler: RequestHandler,
+    options: HandleOptions,
+    parse?: Parse,
+  ): MessageSubscription {
     if (type.startsWith(RESERVED_PREFIX)) {
       throw new PlexusStateError(`"${RESERVED_PREFIX}" types are reserved`);
     }
@@ -229,14 +301,17 @@ export class Mesh {
       throw new PlexusStateError(`A handler is already registered for "${type}"`);
     }
     const declared = this.tabs?.register(type, { exclusive: options.exclusive ?? false });
-    this.handlers.set(type, handler as RequestHandler);
-    return {
-      unsubscribe: () => {
-        if (this.handlers.get(type) !== handler) return;
+    const subscription: Subscription = new Subscription(
+      {},
+      () => {
+        if (this.handlers.get(type)?.subscription !== subscription) return;
         this.handlers.delete(type);
         declared?.unsubscribe();
       },
-    };
+      (context, error) => this.errors$.next({ context, error }),
+    );
+    this.handlers.set(type, { handler, subscription, parse });
+    return subscription;
   }
 
   /** Vue typée sur un seul type de message, avec validation facultative du corps reçu. */
@@ -249,8 +324,9 @@ export class Mesh {
   /** Quitte le maillage et libère les abonnements. */
   async close(): Promise<void> {
     for (const subscription of this.subscriptions) subscription.unsubscribe();
-    this.handlers.clear();
+    for (const { subscription } of [...this.handlers.values()]) subscription.unsubscribe();
     await this.port.leave();
+    this.messages$.complete();
     this.directory.dispose();
   }
 
@@ -262,10 +338,14 @@ export class Mesh {
 /**
  * Un type de message, avec son flux et ses méthodes. Sur le réseau, rien ne change : `stamps.type`
  * vaut `name`. Avec un schéma (Zod, Valibot… tout schéma « Standard Schema »), un corps reçu
- * invalide est écarté et signalé dans `diagnostics.errors`.
+ * invalide est écarté : il arrive dans `.catch` (`invalid`) et dans `diagnostics.errors`.
  */
 export class Channel<T = unknown> {
-  readonly messages: ReadonlyObservable<Message<T>>;
+  /**
+   * Les messages de ce type, au corps validé. `.catch` reçoit ceux que le schéma refuse
+   * (`invalid`), ceux passés par un nœud à éviter (`crossed`) et ceux abandonnés (`dropped`).
+   */
+  readonly messages: MessageStream<T>;
 
   constructor(
     private readonly mesh: Mesh,
@@ -274,15 +354,40 @@ export class Channel<T = unknown> {
     report: (context: string, error: unknown) => void,
   ) {
     this.messages = {
-      subscribe: (subscriber) =>
-        mesh.messages.subscribe((message) => {
-          if (message.type !== name) return;
-          void this.parse(message).then(
-            (parsed) => subscriber(parsed),
-            (error) => report(`channel ${name}`, error),
-          );
-        }),
-    };
+      subscribe: (arg: ((message: Message<T>) => void) | MessageObserver<T>) => {
+        let upstream: MessageSubscription | undefined;
+        const subscription: Subscription<T> = new Subscription(
+          observerOf(arg),
+          () => upstream?.unsubscribe(),
+          report,
+        );
+        upstream = mesh.messages.subscribe({
+          next: (message) => {
+            if (message.type !== name) return;
+            this.parse(message).then(
+              (parsed) => {
+                subscription.next(parsed);
+                const crossed = crossedError(parsed);
+                if (crossed) subscription.fail(crossed);
+              },
+              (error) => {
+                report(`channel ${name}`, error);
+                if (error instanceof PlexusValidationError) {
+                  subscription.fail({ kind: "invalid", message, issues: error.issues });
+                }
+              },
+            );
+          },
+          error: (error) => {
+            if (error.kind === "dropped" && error.type === name) subscription.fail(error);
+          },
+          complete: () => subscription.unsubscribe(),
+        });
+        // Flux déjà terminé : `complete` est passé avant que `upstream` soit connu.
+        if (subscription.closed) upstream.unsubscribe();
+        return subscription;
+      },
+    } as MessageStream<T>;
   }
 
   send(to: Recipient, body: T, options?: SendOptions): Promise<void> {
@@ -297,20 +402,30 @@ export class Channel<T = unknown> {
     return this.mesh.request<R>(to, this.name, body, options);
   }
 
-  /** Répond aux requêtes de ce canal ; un corps invalide fait échouer la requête. */
+  /**
+   * Répond aux requêtes de ce canal ; un corps invalide fait échouer la requête et arrive dans
+   * `.catch` (`invalid`), comme les exceptions du handler (`handler`).
+   */
   handle<R = unknown>(
     handler: RequestHandler<T, R>,
     options?: HandleOptions,
-  ): SubscriptionInterface {
-    return this.mesh.handle(
-      this.name,
-      async (request) => handler(await this.parse(request)),
-      options,
-    );
+  ): MessageSubscription<T> {
+    return this.mesh.register(this.name, handler as RequestHandler, options ?? {}, (message) =>
+      this.parse(message),
+    ) as MessageSubscription<T>;
   }
 
   private async parse(message: Message): Promise<Message<T>> {
     if (!this.schema) return message as Message<T>;
     return { ...message, body: await validate(this.schema, message.body) };
   }
+}
+
+/** Valide le corps d'une requête avant son handler. */
+type Parse = (message: Message) => Promise<Message>;
+
+/** `crossed` si le message est passé par des nœuds que son émetteur demandait d'éviter. */
+function crossedError<T>(message: Message<T>): MessageError<T> | undefined {
+  const { crossed } = message.route;
+  return crossed.length > 0 ? { kind: "crossed", message, crossed } : undefined;
 }

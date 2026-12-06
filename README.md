@@ -100,6 +100,7 @@ each one reaches the opposite node through a relay (`relayé`, `via …`).
 | Signed end-to-end acknowledgements, neighbour reputation (black-hole defence)              | ⏳ planned |
 | One node per browser, shared by its tabs (Web Locks election)                              | ✅         |
 | Gateway handover when the tab holding the node closes                                      | ✅         |
+| Message errors per stream: `subscribe(…).catch(…).finally(…)`                              | ✅         |
 | Cryptographic identity (`nodeId` = public key fingerprint), signed presence and signalling | ✅         |
 | Users: `userId` = user key fingerprint, certified nodes, signed public profile             | ✅         |
 | End-to-end encryption of addressed messages, even through relays                           | ✅         |
@@ -186,12 +187,51 @@ nothing changes.
 import * as z from "zod/mini";
 
 const chat = mesh.channel("chat", z.object({ text: z.string() }));
-chat.messages.subscribe(({ from, body }) => console.log(body.text)); // invalid bodies are dropped
+chat.messages.subscribe(({ from, body }) => console.log(body.text)); // invalid bodies: see below
 await chat.broadcast({ text: "Hello" });
 await chat.send(peer, { text: "Hi" });
 ```
 
 Rejected bodies are reported on `mesh.diagnostics.errors`, with the context `channel chat`.
+
+### Message errors: `subscribe(…).catch(…).finally(…)`
+
+Every message stream — `mesh.messages`, `channel.messages`, `peer.messages` — and every `handle`
+returns the same chainable subscription. `.catch` receives what happened to a message besides its
+normal delivery, as a `MessageError` discriminated by `kind`; `.finally` runs once, when the
+subscription stops (`unsubscribe()`, `mesh.close()`, or the peer leaving the mesh).
+
+```typescript
+chat.messages
+  .subscribe(({ from, body }) => console.log(body.text)) // valid bodies only, typed
+  .catch((error) => {
+    switch (error.kind) {
+      case "invalid": // body refused by the schema; sender verified
+        error.message.from.send("chat:error", { issues: error.issues.map((i) => i.message) });
+        break;
+      case "crossed": // went through nodes to avoid, delivered anyway
+        console.warn(error.message.route.crossed);
+        break;
+      case "dropped": // dropped on arrival (duplicate, bad signature…): nothing verified
+        console.warn(error.reason, "claimed by", error.claimedFrom);
+        break;
+    }
+  })
+  .finally(() => console.log("no more chat"));
+
+chat.handle(({ body }) => body.text.toUpperCase()).catch((error) => console.error(error)); // "invalid", "handler" (the handler threw), "crossed"
+```
+
+| `kind`    | When                                                  | Seen by                                |
+| --------- | ----------------------------------------------------- | -------------------------------------- |
+| `invalid` | body refused by the channel schema                    | `channel.messages`, `channel.handle`   |
+| `handler` | a request handler threw (the caller gets the failure) | `handle`, `channel.handle`             |
+| `crossed` | the message crossed nodes its sender asked to avoid   | every stream that delivers the message |
+| `dropped` | dropped on arrival; `claimedFrom` is not verified     | `mesh.messages`, `channel.messages`    |
+
+A stream goes on after an error: `.catch` is called once per failed message. There is no `.then`,
+so `await` does not mistake a subscription for a promise. Without `.catch`, nothing changes: errors
+still go to `mesh.diagnostics` only. `subscribe({ next, error, complete })` does the same.
 
 ### Options
 

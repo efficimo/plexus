@@ -1,8 +1,8 @@
-import { Observable, ObservableValue, type SubscriptionInterface } from "@efficimo/observable";
+import { ObservableValue, type SubscriptionInterface } from "@efficimo/observable";
 import { PlexusStateError } from "../errors.js";
 import { exportIdentityBackup, type IdentityBackup } from "../identity/backup.js";
 import type { UserMetadata } from "../identity/user.js";
-import type { ReadonlyObservable, ReadonlyObservableValue } from "../observable.js";
+import type { ReadonlyObservableValue } from "../observable.js";
 import type { TabRole } from "../tabs/protocol.js";
 import type { MessageRoute, NodeEntry, PeerState, UserEntry } from "../types.js";
 import {
@@ -14,6 +14,7 @@ import {
   parseRelayedProfile,
 } from "./devices.js";
 import type { MeshPort } from "./port.js";
+import { MessageFeed, type MessageStream, type Report } from "./stream.js";
 
 /** État d'un pair : celui de `NodeEntry`, plus `gone` une fois sorti du maillage. */
 export type PeerStatus = PeerState | "gone";
@@ -55,8 +56,11 @@ export interface Peer extends MeshNode {
   readonly state: ReadonlyObservableValue<PeerStatus>;
   /** Nombre de sauts jusqu'au nœud (1 = pair direct). */
   readonly distance: ReadonlyObservableValue<number>;
-  /** Tout ce que ce pair m'envoie (hors requêtes, voir `Mesh.handle`). */
-  readonly messages: ReadonlyObservable<Message>;
+  /**
+   * Tout ce que ce pair m'envoie (hors requêtes, voir `Mesh.handle`). `.catch` reçoit ses messages
+   * passés par un nœud à éviter (`crossed`) ; `.finally`, son départ du maillage (`gone`).
+   */
+  readonly messages: MessageStream;
   send(type: string, body?: unknown, options?: SendOptions): Promise<void>;
   request<T = unknown>(type: string, body?: unknown, options?: RequestOptions): Promise<T>;
 }
@@ -125,8 +129,8 @@ function sameIds(a: { nodeId: string }[], b: { nodeId: string }[]): boolean {
 export class PeerHandle implements Peer {
   readonly state: ObservableValue<PeerStatus>;
   readonly distance: ObservableValue<number>;
-  readonly messages$ = new Observable<Message>();
-  readonly messages: ReadonlyObservable<Message> = this.messages$;
+  readonly messages$: MessageFeed;
+  readonly messages: MessageStream;
   userId: string;
 
   constructor(
@@ -137,6 +141,8 @@ export class PeerHandle implements Peer {
     private readonly directory: Directory,
   ) {
     this.userId = userId;
+    this.messages$ = new MessageFeed(directory.report);
+    this.messages = this.messages$;
     this.state = new ObservableValue<PeerStatus>(state);
     this.distance = new ObservableValue(distance);
   }
@@ -276,6 +282,8 @@ export class Directory {
     readonly defaults: HandleDefaults,
     role: ReadonlyObservableValue<TabRole>,
     keyHolder?: KeyHolder,
+    /** Où signaler l'exception d'un abonné. */
+    readonly report: Report = () => undefined,
   ) {
     this.myUser = new MyUserHandle(port.userId, port.user.profile.metadata, port, keyHolder);
     this.me = { nodeId: port.nodeId, user: this.myUser, role };
@@ -310,7 +318,10 @@ export class Directory {
 
   dispose(): void {
     for (const subscription of this.subscriptions) subscription.unsubscribe();
-    for (const handle of this.peerHandles.values()) setIfChanged(handle.state, "gone");
+    for (const handle of this.peerHandles.values()) {
+      setIfChanged(handle.state, "gone");
+      handle.messages$.complete();
+    }
     this.peerHandles.clear();
     this.peers$.next([]);
   }
@@ -321,6 +332,7 @@ export class Directory {
       if (entries[nodeId]) continue;
       setIfChanged(handle.state, "gone");
       this.peerHandles.delete(nodeId);
+      handle.messages$.complete();
     }
     const peers: PeerHandle[] = [];
     for (const entry of Object.values(entries).sort((a, b) => a.nodeId.localeCompare(b.nodeId))) {
