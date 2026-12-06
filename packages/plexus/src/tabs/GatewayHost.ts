@@ -88,6 +88,7 @@ export class GatewayHost {
       plexus.onResponse.subscribe(event("response")),
       plexus.onMessageDropped.subscribe(event("dropped")),
       plexus.onRouteViolation.subscribe(event("violation")),
+      plexus.onSessionSettled.subscribe(event("session")),
       plexus.onError.subscribe(({ context, error }) =>
         this.post({
           kind: "event",
@@ -400,6 +401,12 @@ export class GatewayHost {
       case "refreshRates":
         this.plexus.refreshRates((args as { userId?: string }).userId);
         return Promise.resolve();
+      case "createOffer":
+        return this.plexus.createOffer(args as Parameters<Plexus["createOffer"]>[0]);
+      case "acceptSignal":
+        return this.plexus.acceptSignal((args as { signal: unknown }).signal);
+      case "cancelOffer":
+        return Promise.resolve(this.plexus.cancelOffer((args as { sessionId: string }).sessionId));
     }
   }
 }

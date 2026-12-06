@@ -32,6 +32,8 @@ export type {
 export type {
   Diagnostics,
   HandleOptions,
+  MeshAcceptance,
+  MeshOffer,
   MeshOptions,
   Recipient,
   RequestHandler,
@@ -62,6 +64,7 @@ export * from "./identity/index.js";
 export type { HttpLobbyOptions } from "./lobby/HttpLobby.js";
 export { HttpLobby } from "./lobby/HttpLobby.js";
 export type {
+  AddressedSignal,
   Lobby,
   LobbyIntervals,
   LobbyOptions,
@@ -97,7 +100,10 @@ export type {
 export type { WebRtcTransportOptions } from "./transport/WebRtcTransport.js";
 export { WebRtcTransport } from "./transport/WebRtcTransport.js";
 export type {
+  AcceptedSignal,
   Capacity,
+  CreatedOffer,
+  CreateOfferOptions,
   DropReason,
   HopAttestation,
   MessageRoute,
@@ -107,6 +113,7 @@ export type {
   PlexusConfig,
   PlexusEnvelope,
   SealedBody,
+  SessionSettled,
   Stamps,
   UserEntry,
 } from "./types.js";

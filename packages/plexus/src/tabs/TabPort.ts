@@ -4,7 +4,15 @@ import type { MeshPort } from "../api/port.js";
 import { PlexusStateError } from "../errors.js";
 import type { PlexusUser } from "../identity/user.js";
 import type { Plexus } from "../Plexus.js";
-import type { Capacity, NodeEntry, UserEntry } from "../types.js";
+import type {
+  AcceptedSignal,
+  Capacity,
+  CreatedOffer,
+  CreateOfferOptions,
+  NodeEntry,
+  SessionSettled,
+  UserEntry,
+} from "../types.js";
 import type { HandlerDeclaration, TabLink, TabRole } from "./protocol.js";
 
 type Payload<K extends keyof MeshPort> = MeshPort[K] extends {
@@ -68,6 +76,7 @@ export class TabPort implements MeshPort {
   readonly onRouteViolation = new Observable<Payload<"onRouteViolation">>();
   readonly onMessageDropped = new Observable<Payload<"onMessageDropped">>();
   readonly onError = new Observable<Payload<"onError">>();
+  readonly onSessionSettled = new Observable<SessionSettled>();
   readonly link: TabLink;
 
   private readonly role$: ObservableValue<TabRole>;
@@ -168,6 +177,19 @@ export class TabPort implements MeshPort {
     await (await this.ready()).send(options);
   }
 
+  /** Les offres vivent dans le nœud de l'onglet qui le porte : perdues s'il disparaît. */
+  async createOffer(options?: CreateOfferOptions): Promise<CreatedOffer> {
+    return supported(await this.ready(), "createOffer")(options);
+  }
+
+  async acceptSignal(signal: unknown): Promise<AcceptedSignal> {
+    return supported(await this.ready(), "acceptSignal")(signal);
+  }
+
+  async cancelOffer(sessionId: string): Promise<boolean> {
+    return supported(await this.ready(), "cancelOffer")(sessionId);
+  }
+
   async broadcast(options: Parameters<MeshPort["broadcast"]>[0]): Promise<number> {
     return (await this.ready()).broadcast(options);
   }
@@ -219,6 +241,9 @@ export class TabPort implements MeshPort {
       port.onRouteViolation.subscribe(forward(this.onRouteViolation)),
       port.onMessageDropped.subscribe(forward(this.onMessageDropped)),
       port.onError.subscribe(forward(this.onError)),
+      ...(port.onSessionSettled
+        ? [port.onSessionSettled.subscribe(forward(this.onSessionSettled))]
+        : []),
     ];
     for (const [type, entry] of this.handlers) {
       try {
@@ -284,4 +309,13 @@ export class TabPort implements MeshPort {
       }
     }
   }
+}
+
+type SignalMethod = "createOffer" | "acceptSignal" | "cancelOffer";
+
+/** La méthode du port, liée ; `PlexusStateError` si son nœud ne porte pas les signaux de l'application. */
+function supported<K extends SignalMethod>(port: MeshPort, method: K): NonNullable<MeshPort[K]> {
+  const fn = port[method];
+  if (!fn) throw new PlexusStateError("This node does not carry application signals");
+  return fn.bind(port) as NonNullable<MeshPort[K]>;
 }

@@ -1,4 +1,11 @@
-import type { Lobby, LobbyIntervals, LobbyOptions, PresenceEntry, SignalMessage } from "./Lobby.js";
+import type {
+  AddressedSignal,
+  Lobby,
+  LobbyIntervals,
+  LobbyOptions,
+  PresenceEntry,
+  SignalMessage,
+} from "./Lobby.js";
 
 /** Lobby en mémoire, partagé entre plusieurs nœuds d'un même processus. Pour les tests et les démos. */
 export class MemoryLobby implements Lobby {
@@ -26,7 +33,7 @@ export class MemoryLobby implements Lobby {
     return Array.from(this.entries.values(), (entry) => ({ ...entry }));
   }
 
-  async signal(message: SignalMessage): Promise<void> {
+  async signal(message: AddressedSignal): Promise<void> {
     const inbox = this.signals.get(message.to) ?? [];
     inbox.push({ ...message });
     this.signals.set(message.to, inbox);

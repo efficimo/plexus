@@ -54,8 +54,23 @@ function world() {
     };
   }
 
+  /** Un nœud sans lobby ni onglets : seuls les signaux de l'application le relient. */
+  async function alone(name: string): Promise<Mesh> {
+    const node = await PlexusIdentity.generate();
+    const mesh = await Plexus.connect({
+      profile: { name },
+      identity: { store: "memory", node },
+      transport: new MemoryTransport(network, node.nodeId),
+      tabs: "independent",
+      timing: TIMING,
+    });
+    meshes.push(mesh);
+    return mesh;
+  }
+
   return {
     browser,
+    alone,
     async teardown() {
       // Satellites d'abord, gateways ensuite.
       for (const mesh of [...meshes].reverse()) await mesh.close();
@@ -245,6 +260,25 @@ describe("Onglets : un nœud par navigateur", () => {
     await waitFor(() => second.me.user.profile.getValue().name === "Alice C.", {
       label: "profil dans le satellite",
     });
+  });
+
+  it("une offre créée dans un satellite relie le nœud du navigateur à un nœud sans lobby", async () => {
+    w = world();
+    const alice = await w.browser("alice");
+    await alice.tab();
+    const second = await alice.tab();
+    const carol = await w.alone("carol");
+    const offer = await second.createOffer();
+    const accepted = await carol.acceptSignal(JSON.parse(JSON.stringify(offer.signal)));
+    assert.equal(accepted.kind, "answer");
+    if (accepted.kind !== "answer") return;
+    const done = await second.acceptSignal(JSON.parse(JSON.stringify(accepted.signal)));
+    assert.equal(done.kind === "connected" && done.peer.nodeId, carol.me.nodeId);
+    assert.equal((await offer.peer).nodeId, carol.me.nodeId);
+    assert.equal((await accepted.peer).nodeId, second.me.nodeId);
+    const cancelled = await second.createOffer();
+    assert.equal(await cancelled.cancel(), true);
+    await assert.rejects(cancelled.peer, /cancelled/);
   });
 
   it("une invitation créée dans un satellite lui est présentée", async () => {

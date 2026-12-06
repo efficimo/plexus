@@ -8,6 +8,9 @@ export type PresenceEntry = z.infer<typeof PresenceEntrySchema>;
 /** Message de signalisation WebRTC adressé d'un nœud à un autre (voir `SignalMessageSchema`). */
 export type SignalMessage = z.infer<typeof SignalMessageSchema>;
 
+/** Un signal qui désigne son destinataire : le seul que portent le lobby et le maillage. */
+export type AddressedSignal = SignalMessage & { to: string };
+
 /** Rythme auquel un nœud sollicite son lobby. */
 export interface LobbyIntervals {
   /** Rafraîchissement de la présence (défaut : 20 s, sous le TTL du lobby). */
@@ -34,7 +37,7 @@ export interface Lobby {
   announce(entry: PresenceEntry): Promise<void>;
   withdraw(nodeId: string): Promise<void>;
   list(): Promise<PresenceEntry[]>;
-  signal(message: SignalMessage): Promise<void>;
+  signal(message: AddressedSignal): Promise<void>;
   /** Retourne puis supprime, en une seule opération, les signaux adressés à `nodeId`. */
   drainSignals(nodeId: string): Promise<SignalMessage[]>;
   /** Rythme propre à ce lobby ; les valeurs absentes prennent `DEFAULT_LOBBY_INTERVALS`. */

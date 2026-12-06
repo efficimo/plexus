@@ -27,7 +27,8 @@ type Events = {
     | "onResponse"
     | "onMessageDropped"
     | "onRouteViolation"
-    | "onError"]: Observable<Parameters<Parameters<Plexus[K]["subscribe"]>[0]>[0]>;
+    | "onError"
+    | "onSessionSettled"]: Observable<Parameters<Parameters<Plexus[K]["subscribe"]>[0]>[0]>;
 };
 
 const HELLO_INTERVAL_MS = 200;
@@ -56,6 +57,7 @@ export class SatellitePort implements MeshPort {
   readonly onMessageDropped: Events["onMessageDropped"] = new Observable();
   readonly onRouteViolation: Events["onRouteViolation"] = new Observable();
   readonly onError: Events["onError"] = new Observable();
+  readonly onSessionSettled: Events["onSessionSettled"] = new Observable();
   readonly nodeId: string;
   readonly link: TabLink;
   readonly storage: NodeSnapshot["storage"];
@@ -209,6 +211,18 @@ export class SatellitePort implements MeshPort {
     await this.run("send", options);
   }
 
+  createOffer(options?: Parameters<Plexus["createOffer"]>[0]): ReturnType<Plexus["createOffer"]> {
+    return this.run("createOffer", options ?? {}) as ReturnType<Plexus["createOffer"]>;
+  }
+
+  acceptSignal(signal: unknown): ReturnType<Plexus["acceptSignal"]> {
+    return this.run("acceptSignal", { signal }) as ReturnType<Plexus["acceptSignal"]>;
+  }
+
+  async cancelOffer(sessionId: string): Promise<boolean> {
+    return (await this.run("cancelOffer", { sessionId })) === true;
+  }
+
   broadcast(options: Parameters<Plexus["broadcast"]>[0]): Promise<number> {
     return this.run("broadcast", options) as Promise<number>;
   }
@@ -311,6 +325,9 @@ export class SatellitePort implements MeshPort {
         return;
       case "violation":
         this.onRouteViolation.next(payload as never);
+        return;
+      case "session":
+        this.onSessionSettled.next(payload as never);
         return;
       case "error": {
         const { context, error } = payload as { context: string; error: WireError };

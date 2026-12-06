@@ -1,5 +1,12 @@
 import { PlexusLobbyError } from "../errors.js";
-import type { Lobby, LobbyIntervals, LobbyOptions, PresenceEntry, SignalMessage } from "./Lobby.js";
+import type {
+  AddressedSignal,
+  Lobby,
+  LobbyIntervals,
+  LobbyOptions,
+  PresenceEntry,
+  SignalMessage,
+} from "./Lobby.js";
 
 export interface HttpLobbyOptions extends LobbyOptions {
   /** En-têtes ajoutés à chaque requête (authentification…). */
@@ -40,7 +47,7 @@ export class HttpLobby implements Lobby {
     return (await this.request("GET", "/list")) as PresenceEntry[];
   }
 
-  async signal(message: SignalMessage): Promise<void> {
+  async signal(message: AddressedSignal): Promise<void> {
     await this.request("POST", "/signal", message);
   }
 
