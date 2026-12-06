@@ -39,7 +39,11 @@ describe("Corps chiffré de bout en bout", () => {
     await assert.rejects(openEnvelope(bob, { ...stolen, sealed: genuine.sealed }));
     // Corps altéré en route : signature et étiquette AES-GCM le détectent.
     const sealedBody = genuine.sealed as NonNullable<typeof genuine.sealed>;
-    const altered = { ...genuine, sealed: { ...sealedBody, ct: `A${sealedBody.ct.slice(1)}` } };
+    const flipped = sealedBody.ct.startsWith("A") ? "B" : "A"; // toujours un octet différent
+    const altered = {
+      ...genuine,
+      sealed: { ...sealedBody, ct: `${flipped}${sealedBody.ct.slice(1)}` },
+    };
     assert.equal(await verifyEnvelope(altered, alice.publicKey), false);
   });
 });

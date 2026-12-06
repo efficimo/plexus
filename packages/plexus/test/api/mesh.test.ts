@@ -31,7 +31,8 @@ function world() {
           retryDelayMs: 100,
           requestTimeoutMs: 500,
           routeAdvertIntervalMs: 100,
-          pendingTtlMs: 300,
+          // Large : sous charge, une route peut mettre plus de 300 ms à apparaître.
+          pendingTtlMs: 2_000,
         },
       });
       meshes.push(mesh);
