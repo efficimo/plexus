@@ -18,8 +18,8 @@ propagation d'**un** message, pas leur nombre.
   règle son propre débit dessus et n'atteint jamais le refus. Le refus est pour qui l'ignore.
 - **Coupé au plus près de la source.** Chaque relais applique les limites, pas seulement la
   destination : un flood s'arrête au premier saut.
-- **Actif par défaut**, avec des valeurs larges pour un usage normal ; réglable, et désactivable
-  (`rate: false`).
+- **Actif par défaut**, avec le preset `balanced`, large pour un usage normal. Un autre preset,
+  des champs précis, ou une surcharge par pair et par type le règlent ; `rate: false` le coupe.
 
 ## Deux niveaux, deux moments de contrôle
 
@@ -47,7 +47,7 @@ mémoire sans limite.
 Créer une identité ne coûte rien : un compteur par utilisateur, seul, se contourne en en créant
 mille. Un utilisateur est **étranger** sauf si :
 
-- l'application le déclare connu (`rate.trusted(userId)`, par exemple les membres d'une équipe) ;
+- une surcharge par pair (`rate.for`, voir plus bas) le désigne : l'application le connaît ;
 - ou l'un de ses nœuds est un pair direct de ce nœud depuis au moins `strangerMs` (5 min). Les
   pairs directs sont peu nombreux (`maxDirect`) et chacun reste borné par sa limite par lien :
   l'attaquant n'y gagne presque rien.
@@ -76,6 +76,51 @@ Le seau d'un type surchargé **remplace** le seau `perOrigin` pour ce type : un 
 (`search`) peut être plus strict, un type de flux (`cursor`) plus large. La limite par lien et le
 seau des étrangers s'appliquent toujours : surcharger des types n'ouvre pas un budget illimité.
 
+## Presets
+
+Un preset est un jeu complet de valeurs, à prendre tel quel ou comme base :
+
+| Preset                  | Pour                                               | Par lien           | Par utilisateur     | `broadcast` | Étrangers                           |
+| ----------------------- | -------------------------------------------------- | ------------------ | ------------------- | ----------- | ----------------------------------- |
+| **`balanced`** (défaut) | une application ordinaire, réseau mi-ouvert        | 200 / s, 2 Mo/s    | 50 / s              | 5 / s       | 200 / s en tout                     |
+| **`strict`**            | un réseau public, où n'importe qui peut entrer     | 100 / s, 1 Mo/s    | 20 / s              | 1 / s       | 50 / s en tout, `strangerMs` 15 min |
+| **`trusted`**           | une équipe fermée, `accept` filtre déjà à l'entrée | 1 000 / s, 10 Mo/s | 300 / s             | 20 / s      | 50 / s en tout                      |
+| **`realtime`**          | curseurs, jeu, télémétrie à haute fréquence        | 1 000 / s, 5 Mo/s  | 200 / s, rafale 400 | 10 / s      | 200 / s en tout                     |
+
+- **Pas de preset `"off"`** : seul `rate: false` coupe toute limite, pour qu'un nom ne le fasse
+  pas par erreur.
+- **`trusted` ne desserre pas les étrangers** : il suppose qu'`accept` filtre l'entrée ; un
+  étranger qui passe quand même par relais reste bridé.
+- **Les presets sont exportés** (`RATE_PRESETS.strict`…) : à lire, à utiliser en test, ou à
+  dériver.
+- **Fusion** : un champ précisé remplace celui du preset, sous-champ par sous-champ ; préciser
+  `perOrigin.broadcasts` ne touche pas aux autres champs de `perOrigin`.
+
+## Surcharge par pair
+
+La base globale (un preset, des champs) vaut pour tous. `rate.for` la remplace pour un pair : il
+reçoit `{ userId, nodeId, direct }` et retourne un preset, une configuration (preset et champs,
+`types` compris), ou rien pour garder la base. Il est appelé une fois par utilisateur ou voisin
+rencontré, puis mis en cache.
+
+- **Ce qu'on vise** : un **utilisateur** pour les limites par origine (elles se comptent par
+  `userId`), un **voisin direct** pour la limite par lien (`direct: true`, et son `nodeId`). Un
+  nœud lointain n'a pas de compteur à lui : tous les nœuds d'un utilisateur partagent le sien.
+- **Un utilisateur surchargé n'est jamais étranger.**
+- **Le compteur reste par pair** : surcharger un utilisateur avec `trusted` lui donne un seau
+  `trusted`, pas l'accès à un budget commun.
+
+### Ordre de résolution
+
+Pour un pair et un type :
+
+1. si une limite existe pour ce type : `types` de la surcharge du pair > option de `handle` /
+   `channel` > `rate.types` ;
+2. sinon : surcharge du pair > base globale (`rate` moins `preset`) > preset > `balanced`.
+
+Le coût d'un type vaut ainsi pour tout le monde, sauf exception explicite pour un pair ; la limite
+par lien et le seau des étrangers s'appliquent toujours.
+
 ## Annonce
 
 - **Limites par origine et par type** : dans l'annonce de route que chaque nœud signe déjà pour
@@ -85,6 +130,15 @@ seau des étrangers s'appliquent toujours : surcharger des types n'ouvre pas un 
   `RATE_LIMITED`.
 - **Limite par lien et limite des `broadcast`** : dans une trame de contrôle `limits` échangée à
   l'ouverture du lien direct.
+- **Ce que l'annonce publique ne dit pas : les surcharges par pair.** L'annonce de route est la
+  même pour tous ; y mettre les limites d'un pair favorisé dirait à tout le maillage qui l'est.
+  Elle ne porte que la base globale. Le pair favorisé les apprend autrement :
+  - **voisin direct** : la trame `limits` est propre au lien, elle porte ses limites effectives ;
+  - **pair lointain** : il commence aligné sur l'annonce publique ; dès que sa file d'envoi attend,
+    il demande `plexus:limits`. La destination répond avec les limites effectives pour
+    l'utilisateur vérifié de l'émetteur, chiffrées de bout en bout comme tout message adressé ;
+    réponse gardée 5 min. Il démarre prudemment et accélère après un aller-retour, sans que
+    personne d'autre n'apprenne la surcharge.
 
 ## Côté émetteur : une file, pas un refus
 
@@ -92,7 +146,8 @@ seau des étrangers s'appliquent toujours : surcharger des types n'ouvre pas un 
 son débit sur :
 
 - la limite par lien de son prochain saut ;
-- la limite par origine annoncée par la destination (par type si elle en annonce une) ;
+- la limite par origine de la destination : celle qu'elle lui a donnée en réponse à
+  `plexus:limits`, sinon celle de son annonce publique (par type si elle en annonce une) ;
 - la limite des `broadcast` de ses voisins.
 
 La file est bornée (`queue.maxPending`, `queue.maxWaitMs`). Au-delà, l'envoi échoue **localement**
@@ -119,19 +174,28 @@ await Plexus.connect(lobby, {
     maxDirect: 8,
     maxHops: 16,
     rate: {
-      perLink: { messages: 200, burst: 400, bytes: 2_000_000 }, // par voisin direct, par seconde
-      perOrigin: { messages: 50, burst: 100, broadcasts: 5, requests: 32 }, // par userId
-      strangers: { messages: 200, burst: 400 }, // commun à tous les utilisateurs étrangers
-      strangerMs: 300_000,
-      trusted: (userId) => team.has(userId), // jamais étrangers
-      relayFactor: 4,
+      preset: "strict", // base globale ; défaut : "balanced"
+      perOrigin: { broadcasts: 2 }, // remplace ce seul champ du preset
       types: { search: { messages: 2, burst: 5 } }, // surcharge par type
+      // Surcharge par pair : un preset, une configuration, ou rien pour garder la base.
+      for: ({ userId, nodeId, direct }) => {
+        if (team.has(userId)) return "trusted";
+        if (userId === STREAM_SERVER) return { preset: "realtime", perOrigin: { messages: 500 } };
+        if (direct && relays.has(nodeId)) return { perLink: { messages: 2_000 } };
+        return undefined;
+      },
       queue: { maxPending: 1_000, maxWaitMs: 5_000 }, // file de l'émetteur
-      banMs: 600_000,
     },
-    // rate: false : aucune limite (réseau fermé, tests de charge)
+    // rate: "trusted" : un preset tel quel
+    // rate: false : aucune limite (tests de charge)
   },
 });
+
+// Tous les champs, ici aux valeurs de `balanced` :
+// { perLink: { messages: 200, burst: 400, bytes: 2_000_000 },
+//   perOrigin: { messages: 50, burst: 100, broadcasts: 5, requests: 32 },
+//   strangers: { messages: 200, burst: 400 }, strangerMs: 300_000,
+//   relayFactor: 4, banMs: 600_000 }
 
 // Surcharge là où le type est traité : prioritaire sur `rate.types`
 mesh.handle("search", search, { rate: { messages: 2, burst: 5 } });
@@ -148,20 +212,16 @@ try {
 `requests` borne les requêtes **en cours** par utilisateur, pas leur débit : une requête lente
 garde sa place jusqu'à sa réponse.
 
-### Valeurs par défaut
+### Valeurs communes aux presets
 
-| Réglage                | Défaut                        | Pourquoi                                                      |
-| ---------------------- | ----------------------------- | ------------------------------------------------------------- |
-| `perLink`              | 200 / s, rafale 400, 2 Mo / s | un relais agrège le trafic de plusieurs origines              |
-| `perOrigin.messages`   | 50 / s, rafale 100            | large pour une application interactive                        |
-| `perOrigin.broadcasts` | 5 / s, rafale 10              | chaque `broadcast` coûte un message à chaque nœud du maillage |
-| `perOrigin.requests`   | 32 en cours                   |                                                               |
-| `strangers`            | 200 / s, rafale 400, en tout  | borne l'attaque Sybil sans couper les inconnus légitimes      |
-| `strangerMs`           | 5 min                         | un pair direct de passage reste un étranger                   |
-| `trusted`              | aucun                         | à fournir par l'application qui connaît ses utilisateurs      |
-| `relayFactor`          | 4                             |                                                               |
-| `queue`                | 1 000 envois ou 5 s d'attente |                                                               |
-| `banMs`                | 10 min                        |                                                               |
+| Réglage       | Valeur                        | Pourquoi                                    |
+| ------------- | ----------------------------- | ------------------------------------------- |
+| `burst`       | deux fois le débit            | absorbe un pic sans lisser l'usage normal   |
+| `requests`    | 32 en cours (128 `trusted`)   |                                             |
+| `strangerMs`  | 5 min (15 min `strict`)       | un pair direct de passage reste un étranger |
+| `relayFactor` | 4                             |                                             |
+| `queue`       | 1 000 envois ou 5 s d'attente |                                             |
+| `banMs`       | 10 min (1 h `strict`)         |                                             |
 
 ## Ce que cela ne fait pas
 
@@ -176,7 +236,9 @@ garde sa place jusqu'à sa réponse.
 ## Découpage proposé
 
 1. Seaux à jetons, limites par lien et par origine (`userId`) à l'arrivée et aux relais, seau des
-   étrangers, `rateLimited`, `RATE_LIMITED`, valeurs par défaut actives, `rate: false`.
+   étrangers, `rateLimited`, `RATE_LIMITED`, presets et `balanced` actif par défaut,
+   `rate: false`.
 2. Annonce (`RouteAdvert`, trame `limits`) et file de l'émetteur, `PlexusRateLimitError`.
-3. Surcharge par type (`rate.types`, options de `handle` et `channel`), annonce des types.
+3. Surcharges par type (`rate.types`, options de `handle` et `channel`) et par pair (`rate.for`),
+   annonce des types, `plexus:limits`.
 4. Trame `slowDown`, fermeture du lien et refus temporaire du voisin récidiviste.

@@ -379,7 +379,7 @@ await Plexus.connect(lobby, {
   accept: (candidate) => team.has(candidate.userId),     // ex-acceptPeer
   avoid: ["…"],                                          // nœuds à éviter par défaut
   transport: { iceServers: […] },                        // ou un PeerTransport
-  limits: { maxDirect: 8, maxHops: 16, rate: { perOrigin: { messages: 50 } } }, // voir rate-limit.md
+  limits: { maxDirect: 8, maxHops: 16, rate: "strict" },  // preset de débit, voir rate-limit.md
   tabs: "gateway",                                       // ou "independent" : un nœud par onglet
   timing: { requestTimeoutMs: 10_000, pendingTtlMs: 30_000 /* … */ }, // rythmes de lobby : voir HttpLobby
 });
@@ -490,8 +490,10 @@ Conception dans [rate-limit.md](./rate-limit.md) : seaux à jetons par voisin di
 vérification de signature) et par utilisateur émetteur (`userId`, après), appliqués aux relais
 comme à l'arrivée ; seau commun aux utilisateurs étrangers contre l'attaque Sybil ; limites
 annoncées dans l'annonce de route signée, pour que l'émetteur honnête règle son débit avant tout
-refus. Active par défaut (`rate: false` pour la couper). Une limite par type surcharge la
-configuration globale : option de `handle` / `channel` > `rate.types` > `perOrigin`.
+refus. Active par défaut avec le preset `balanced` (`strict`, `trusted`, `realtime` au choix ;
+`rate: false` pour la couper). Surcharges, de la plus précise à la plus large : par type, par pair
+(`rate.for`, un utilisateur ou un voisin direct), puis la base globale. Une surcharge par pair
+n'est jamais annoncée publiquement : le pair l'apprend par son lien ou par `plexus:limits`.
 
 ## Questions ouvertes
 
