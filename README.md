@@ -5,6 +5,10 @@
 
 Distributed WebRTC mesh network — distance-vector routing between browser tabs and machines. Each node knows only its direct neighbours and what they report; together they know everything.
 
+**Live demo: [efficimo.github.io/plexus](https://efficimo.github.io/plexus/)** — no lobby: invite a
+second browser with "Inviter par lien", then send its answer link back (see
+[Without a lobby: invite by link](#without-a-lobby-invite-by-link)).
+
 This repository also contains [`@efficimo/constellation`](./packages/constellation), a React component library for visualising a Plexus mesh in real time.
 
 ---
