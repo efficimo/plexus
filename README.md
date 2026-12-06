@@ -100,6 +100,7 @@ each one reaches the opposite node through a relay (`relayé`, `via …`).
 | Signed end-to-end acknowledgements, neighbour reputation (black-hole defence)              | ⏳ planned |
 | Rate limits per direct neighbour and per sending user, presets, Sybil bucket               | ✅         |
 | Announced limits and sending queue: an honest sender is never refused                      | ✅         |
+| `slowDown` notice to neighbours over their limit; repeat offenders refused for `banMs`     | ✅         |
 | Per-type and per-peer rate overrides, followed by senders                                  | ✅         |
 | One node per browser, shared by its tabs (Web Locks election)                              | ✅         |
 | Gateway handover when the tab holding the node closes                                      | ✅         |
@@ -304,7 +305,9 @@ await Plexus.connect(lobby, { limits: { rate: false } }); // no limit at all
 
 - **Per link**, checked before decoding or verifying anything: frames and bytes per second from
   each direct neighbour, relayed traffic included. Excess frames are dropped and reported on
-  `diagnostics.errors` (`rate limit <nodeId>`, once per second at most).
+  `diagnostics.errors` (`rate limit <nodeId>`, once per second at most), and the neighbour is told
+  to pause (`slowDown`). A neighbour over its link limit three seconds within a minute has its link
+  closed and is refused as a direct peer for `banMs` (10 minutes, 1 hour with `strict`).
 - **Per user** (`userId`: all nodes of a user share it), checked once the signature is verified,
   at every relay as well as on arrival: messages addressed to this node, `broadcast` (counted at
   every hop, so a flood stops at the first one), relayed traffic (`relayFactor` × the limit), and
