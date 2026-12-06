@@ -7,7 +7,7 @@ import type { RateOptions } from "../../src/rate/limits.js";
 import { SendPacer } from "../../src/rate/pacer.js";
 import { AdvertVerifier, createAdvert } from "../../src/routing/advert.js";
 import type { DropReason } from "../../src/types.js";
-import { connectedIds, memoryMesh, routeTo, waitFor } from "../helpers.js";
+import { connectedIds, memoryMesh, waitFor } from "../helpers.js";
 
 const QUEUE = { maxPending: 100, maxWaitMs: 5_000 };
 const rate = (messages: number, burst?: number) => ({ key: "k", rate: { messages, burst } });
@@ -95,9 +95,15 @@ describe("Limites annoncées : dans le maillage", () => {
     const a = await mesh.create("a", { rate: sender });
     const b = await mesh.create("b", { rate: receiver });
     await Promise.all([a.join(), b.join()]);
-    await waitFor(() => connectedIds(a).length === 1 && routeTo(a, b) !== undefined, {
-      label: "lien et annonce",
-    });
+    // Le lien direct suffit à `routeTo`, la file attend l'annonce signée, qui porte les limites.
+    // La trame `limits` du lien part avant les annonces : elle est arrivée aussi.
+    const { router } = a as unknown as {
+      router: { get(nodeId: string): { advert: { limits?: unknown } } | undefined };
+    };
+    await waitFor(
+      () => connectedIds(a).length === 1 && router.get(b.nodeId)?.advert.limits !== undefined,
+      { label: "lien et annonce" },
+    );
     const drops: DropReason[] = [];
     b.onMessageDropped.subscribe(({ reason }) => drops.push(reason));
     const errors: string[] = [];

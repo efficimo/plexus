@@ -75,9 +75,12 @@ export class SendPacer {
       }));
       const wait = this.buckets.take(wanted);
       if (wait !== undefined && this.now() - head.since + wait <= this.queue.maxWaitMs) {
-        const timer = setTimeout(() => this.pump(lane), wait);
-        (timer as { unref?: () => void }).unref?.();
-        this.timers.set(lane, timer);
+        // Pas d'`unref` : un envoi qui attend est du travail en cours. L'attente est bornée par
+        // `maxWaitMs`, et `leave` vide la file.
+        this.timers.set(
+          lane,
+          setTimeout(() => this.pump(lane), wait),
+        );
         return;
       }
       queue.shift();
