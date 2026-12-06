@@ -17,3 +17,10 @@ export interface MessageLogProps {
   maxEntries?: number;
   className?: string;
 }
+
+export interface UserListProps {
+  mesh: Mesh;
+  /** Nombre maximal d'utilisateurs affichés (défaut : tous ceux du carnet). */
+  maxEntries?: number;
+  className?: string;
+}
