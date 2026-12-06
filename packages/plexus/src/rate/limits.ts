@@ -1,3 +1,5 @@
+import { MAX_ANNOUNCED_TYPES } from "../wire.js";
+
 /**
  * Limites de débit par pair : par voisin direct (avant toute vérification) et par utilisateur
  * émetteur (après). Conception : `docs/rate-limit.md`.
@@ -8,6 +10,12 @@ export interface Rate {
   messages: number;
   burst?: number;
 }
+
+/**
+ * Limite propre à un type de message : elle remplace `perOrigin` pour les messages et requêtes de
+ * ce type qui me sont adressés. `announce: false` la tait dans l'annonce de route.
+ */
+export type TypeRate = Rate & { announce?: boolean };
 
 export interface RateLimits {
   /** Par voisin direct, tout trafic confondu (relayé compris), en trames et en octets par seconde. */
@@ -28,6 +36,8 @@ export interface RateLimits {
    * partir ; au-delà de `maxPending` envois en attente ou de `maxWaitMs`, `PlexusRateLimitError`.
    */
   queue: { maxPending: number; maxWaitMs: number };
+  /** Limites par type (`docs/rate-limit.md`) ; l'option `rate` de `handle` l'emporte. */
+  types?: Record<string, TypeRate>;
 }
 
 export type RatePreset = "balanced" | "strict" | "trusted" | "realtime";
@@ -38,7 +48,12 @@ type DeepPartial<T> = { [K in keyof T]?: T[K] extends object ? DeepPartial<T[K]>
  * `false` : aucune limite. Un preset tel quel, ou un preset (défaut : `balanced`) dont les champs
  * précisés remplacent les siens, sous-champ par sous-champ.
  */
-export type RateOptions = false | RatePreset | ({ preset?: RatePreset } & DeepPartial<RateLimits>);
+export type RateOptions =
+  | false
+  | RatePreset
+  | ({ preset?: RatePreset } & DeepPartial<Omit<RateLimits, "types">> & {
+        types?: Record<string, TypeRate>;
+      });
 
 const MINUTE = 60_000;
 
@@ -89,10 +104,27 @@ export function resolveRate(options: RateOptions | undefined): RateLimits | unde
     if (!preset) throw new TypeError(`Unknown rate preset "${String(options)}"`);
     return structuredClone(preset) as RateLimits;
   }
-  const { preset = "balanced", ...fields } = options;
+  const { preset = "balanced", types, ...fields } = options;
   const base = RATE_PRESETS[preset];
   if (!base) throw new TypeError(`Unknown rate preset "${preset}"`);
-  return merge(structuredClone(base) as RateLimits, fields) as RateLimits;
+  const limits = merge(structuredClone(base) as RateLimits, fields) as RateLimits;
+  if (types) {
+    for (const [type, rate] of Object.entries(types)) checkTypeRate(type, rate);
+    limits.types = { ...types };
+  }
+  return limits;
+}
+
+/** Une limite par type : un débit strictement positif, une rafale au moins égale à 1. */
+export function checkTypeRate(type: string, rate: TypeRate): void {
+  const positive = (value: unknown) =>
+    typeof value === "number" && Number.isFinite(value) && value > 0;
+  if (
+    !positive(rate?.messages) ||
+    (rate.burst !== undefined && !(positive(rate.burst) && rate.burst >= 1))
+  ) {
+    throw new TypeError(`Invalid rate for type "${type}"`);
+  }
 }
 
 function merge<T extends object>(base: T, fields: object): T {
@@ -205,6 +237,8 @@ export class RateLimiter {
   private readonly strangers: TokenBucket;
   private readonly links = new Map<string, { frames: TokenBucket; bytes: TokenBucket }>();
   private readonly inflight = new Map<string, number>();
+  /** Limites par type déclarées là où le type est traité (`handle`) : prioritaires. */
+  private handlerRates: Record<string, TypeRate> = {};
 
   constructor(
     readonly limits: RateLimits,
@@ -234,6 +268,42 @@ export class RateLimiter {
     return true;
   }
 
+  /** Remplace les limites déclarées par `handle`. Vrai si l'annonce change. */
+  setHandlerRates(rates: Record<string, TypeRate>): boolean {
+    for (const [type, rate] of Object.entries(rates)) checkTypeRate(type, rate);
+    const before = JSON.stringify(this.announcedTypes());
+    this.handlerRates = { ...rates };
+    return JSON.stringify(this.announcedTypes()) !== before;
+  }
+
+  /** Limite propre à `type` : celle de `handle`, sinon `types` de la configuration. */
+  typeRate(type: string): TypeRate | undefined {
+    return Object.hasOwn(this.handlerRates, type)
+      ? this.handlerRates[type]
+      : this.limits.types && Object.hasOwn(this.limits.types, type)
+        ? this.limits.types[type]
+        : undefined;
+  }
+
+  /** Les limites par type à annoncer : sans `announce: false`, par ordre de nom, 32 au plus. */
+  announcedTypes(): Record<string, Rate> {
+    const types = new Set([
+      ...Object.keys(this.limits.types ?? {}),
+      ...Object.keys(this.handlerRates),
+    ]);
+    const announced: Record<string, Rate> = {};
+    for (const type of [...types].sort()) {
+      const rate = this.typeRate(type);
+      if (!rate || rate.announce === false) continue;
+      if (Object.keys(announced).length >= MAX_ANNOUNCED_TYPES) break;
+      announced[type] = {
+        messages: rate.messages,
+        ...(rate.burst !== undefined && { burst: rate.burst }),
+      };
+    }
+    return announced;
+  }
+
   forgetLink(nodeId: string): void {
     this.links.delete(nodeId);
   }
@@ -241,23 +311,25 @@ export class RateLimiter {
   /**
    * Message vérifié d'un utilisateur : `delivered` (qui m'est adressé), `broadcast` (compté à
    * chaque saut) ou `relayed` (que je fais passer). Un étranger puise aussi dans le seau commun.
+   * Un message adressé d'un type qui a sa propre limite (`typeRate`) puise dans le seau de ce type
+   * au lieu de `perOrigin`.
    */
   admit(
     origin: string,
     kind: "delivered" | "broadcast" | "relayed",
     stranger: boolean,
+    type?: string,
   ): Refusal | undefined {
     const { perOrigin, relayFactor } = this.limits;
+    const typed = kind === "delivered" && type !== undefined ? this.typeRate(type) : undefined;
     const rate: Rate =
       kind === "broadcast"
         ? { messages: perOrigin.broadcasts }
         : kind === "relayed"
           ? { messages: relayFactor * perOrigin.messages, burst: relayFactor * burstOf(perOrigin) }
-          : perOrigin;
-    const retryAfter = this.origins.take(
-      [{ key: `${kind}:${origin}`, rate }],
-      stranger ? [this.strangers] : [],
-    );
+          : (typed ?? perOrigin);
+    const key = typed ? `type:${type}:${origin}` : `${kind}:${origin}`;
+    const retryAfter = this.origins.take([{ key, rate }], stranger ? [this.strangers] : []);
     return retryAfter === undefined ? undefined : { retryAfter };
   }
 

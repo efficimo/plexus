@@ -183,6 +183,24 @@ describe("Onglets : un nœud par navigateur", () => {
     assert.throws(() => first.handle("shared", () => 1, { exclusive: true }), PlexusStateError);
   });
 
+  it("rate : la limite du plus ancien onglet qui traite le type est celle du nœud", async () => {
+    const { first, second } = await setup();
+    const announced = () =>
+      (
+        first.plexus as unknown as { limiter: { announcedTypes(): Record<string, unknown> } }
+      ).limiter.announcedTypes();
+    const fromSatellite = second.handle("upload", () => 2, { rate: { messages: 3 } });
+    await waitFor(() => announced().upload !== undefined, { label: "limite du satellite" });
+    assert.deepEqual(announced(), { upload: { messages: 3 } });
+    // Le gateway, plus ancien, déclare le même type : sa limite l'emporte.
+    const fromGateway = first.handle("upload", () => 1, { rate: { messages: 9 } });
+    assert.deepEqual(announced(), { upload: { messages: 9 } });
+    fromGateway.unsubscribe();
+    assert.deepEqual(announced(), { upload: { messages: 3 } });
+    fromSatellite.unsubscribe();
+    await waitFor(() => announced().upload === undefined, { label: "limite retirée" });
+  });
+
   it("le profil signé dans un satellite passe par le gateway et revient à tous les onglets", async () => {
     const { first, second, bob } = await setup();
     await second.me.user.setProfile({ name: "Alice B." });

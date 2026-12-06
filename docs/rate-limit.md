@@ -1,6 +1,7 @@
 # Limite de débit par pair
 
-> Conception. Les deux premières étapes du [découpage](#découpage-proposé) est implémentée ; voir
+> Conception. Les deux premières étapes du [découpage](#découpage-proposé) et les surcharges par
+> type de la troisième sont implémentées ; voir
 > [État de l'implémentation](#état-de-limplémentation). Voir aussi le
 > [modèle de menace](./threat-model.md) (Sybil, DoS) et la
 > [proposition d'API](./api-proposal.md) (« Niveau 2 : régler »).
@@ -72,7 +73,7 @@ connus.
 
 La configuration globale vaut pour tous les types. Un type peut la surcharger, dans la
 configuration (`rate.types`) ou là où il est traité ; la valeur la plus précise l'emporte :
-option de `handle` / `channel` > `rate.types` > `perOrigin`.
+option de `handle` > `rate.types` > `perOrigin`.
 
 Le seau d'un type surchargé **remplace** le seau `perOrigin` pour ce type : un type coûteux
 (`search`) peut être plus strict, un type de flux (`cursor`) plus large. La limite par lien et le
@@ -116,8 +117,8 @@ rencontré, puis mis en cache.
 
 Pour un pair et un type :
 
-1. si une limite existe pour ce type : `types` de la surcharge du pair > option de `handle` /
-   `channel` > `rate.types` ;
+1. si une limite existe pour ce type : `types` de la surcharge du pair > option de `handle` >
+   `rate.types` ;
 2. sinon : surcharge du pair > base globale (`rate` moins `preset`) > preset > `balanced`.
 
 Le coût d'un type vaut ainsi pour tout le monde, sauf exception explicite pour un pair ; la limite
@@ -201,7 +202,7 @@ await Plexus.connect(lobby, {
 
 // Surcharge là où le type est traité : prioritaire sur `rate.types`
 mesh.handle("search", search, { rate: { messages: 2, burst: 5 } });
-mesh.channel("cursor", Cursor, { rate: { messages: 60, burst: 120 } });
+mesh.channel("cursor", Cursor).handle(onCursor, { rate: { messages: 60, burst: 120 } });
 mesh.handle("audit", audit, { rate: { messages: 1, announce: false } });
 
 try {
@@ -268,6 +269,24 @@ l'émetteur et `PlexusRateLimitError`. Écarts et précisions :
 - **Une limite inconnue ne retarde rien** : tant que l'annonce ou la trame `limits` n'est pas
   arrivée, l'envoi part sans attendre.
 
+Livré (étape 3, première partie) : surcharges par type dans la configuration (`rate.types`) et
+dans les options de `handle` (`rate`), annonce signée des types dans le `RouteAdvert`, file de
+l'émetteur réglée sur la limite du type. Écarts et précisions :
+
+- **Une surcharge par type ne vaut que pour les messages et requêtes adressés** à ce nœud. Un
+  `broadcast` garde la limite `perOrigin.broadcasts`, recomptée à chaque saut, et le trafic relayé
+  la limite de relais : un relais n'a pas à connaître les types que traitent les autres.
+- **Pas d'option `rate` sur `channel`** : un canal n'est qu'une vue sur un type, sans cycle de vie
+  propre. Sa limite se règle par `rate.types`, ou par l'option `rate` de `channel.handle`, qui
+  passe par `handle`.
+- **Entre onglets d'un navigateur**, la limite d'un type est celle de l'onglet qui en reçoit les
+  requêtes, le plus ancien qui le traite ; elle passe par le registre des handlers et suit la
+  reprise du nœud par un autre onglet.
+- **Un débit invalide** (`messages` non positif, `burst` inférieur à 1) lève une `TypeError` dès
+  `Plexus.connect` ou `handle`.
+- **Un type non annoncé** (`announce: false`) est appliqué à l'arrivée ; l'émetteur, qui ne le
+  connaît pas, se règle sur `perOrigin` et apprend la limite au premier refus.
+
 ## Découpage proposé
 
 1. Seaux à jetons, limites par lien et par origine (`userId`) à l'arrivée et aux relais, seau des
@@ -275,6 +294,6 @@ l'émetteur et `PlexusRateLimitError`. Écarts et précisions :
    `rate: false` — livré.
 2. Annonce (`RouteAdvert`, trame `limits`) et file de l'émetteur, `PlexusRateLimitError` —
    livré.
-3. Surcharges par type (`rate.types`, options de `handle` et `channel`) et par pair (`rate.for`),
-   annonce des types, `plexus:limits`.
+3. Surcharges par type (`rate.types`, option de `handle`) et annonce des types — livré ; par pair
+   (`rate.for`), trame `limits` propre au lien, `plexus:limits`.
 4. Trame `slowDown`, fermeture du lien et refus temporaire du voisin récidiviste.

@@ -3,11 +3,13 @@ import { RESERVED_PREFIX } from "../api/devices.js";
 import type { MeshPort } from "../api/port.js";
 import { PlexusStateError } from "../errors.js";
 import type { Plexus } from "../Plexus.js";
+import type { TypeRate } from "../rate/limits.js";
 import type { UserEntry } from "../types.js";
 import type { TabChannel, TabEnvironment } from "./environment.js";
 import {
   type EventName,
   type GatewayFrame,
+  type HandlerDeclaration,
   type HandlerRegistry,
   isFrame,
   type NodeSnapshot,
@@ -25,8 +27,8 @@ type IncomingRequest = Parameters<Parameters<Plexus["onRequest"]["subscribe"]>[0
 
 interface Tab {
   startedAt: number;
-  /** Types traités par l'onglet, et s'il les veut seul. */
-  handlers: Map<string, boolean>;
+  /** Types traités par l'onglet : s'il les veut seul, et leur limite propre. */
+  handlers: Map<string, HandlerDeclaration>;
   watch?: AbortController;
 }
 
@@ -124,10 +126,10 @@ export class GatewayHost {
     const self = options.tabId;
     this.link = {
       role: new ObservableValue<TabRole>("gateway"),
-      register: (type, { exclusive }) => {
-        const conflict = this.conflict(self, type, exclusive);
+      register: (type, declaration) => {
+        const conflict = this.conflict(self, type, declaration.exclusive);
         if (conflict) throw new PlexusStateError(conflict);
-        this.tabs.get(self)?.handlers.set(type, exclusive);
+        this.tabs.get(self)?.handlers.set(type, declaration);
         this.publishHandlers();
         return {
           unsubscribe: () => {
@@ -194,7 +196,7 @@ export class GatewayHost {
   private handlers(): HandlerRegistry {
     const registry: HandlerRegistry = {};
     for (const [tabId, tab] of this.ordered()) {
-      for (const [type, exclusive] of tab.handlers) {
+      for (const [type, { exclusive }] of tab.handlers) {
         const entry = registry[type] ?? { tabs: [], exclusive: false };
         registry[type] = { tabs: [...entry.tabs, tabId], exclusive: entry.exclusive || exclusive };
       }
@@ -208,12 +210,20 @@ export class GatewayHost {
 
   private publishHandlers(): void {
     this.post({ kind: "handlers", value: this.handlers() });
+    // La limite d'un type est celle de l'onglet qui reçoit ses requêtes : le plus ancien.
+    const rates: Record<string, TypeRate> = {};
+    for (const [, tab] of this.ordered()) {
+      for (const [type, { rate }] of tab.handlers) {
+        if (rate && !Object.hasOwn(rates, type)) rates[type] = rate;
+      }
+    }
+    this.plexus.setTypeRates(rates);
   }
 
   private conflict(tabId: string, type: string, exclusive: boolean): string | undefined {
     for (const [other, tab] of this.tabs) {
       if (other === tabId || !tab.handlers.has(type)) continue;
-      if (exclusive || tab.handlers.get(type)) {
+      if (exclusive || tab.handlers.get(type)?.exclusive) {
         return `Another tab already handles "${type}"${exclusive ? "" : " exclusively"}`;
       }
     }
@@ -344,14 +354,14 @@ export class GatewayHost {
   private setHandlers(
     tabId: string,
     tab: Tab,
-    types: { type: string; exclusive: boolean }[],
+    types: ({ type: string } & HandlerDeclaration)[],
   ): void {
-    const next = new Map<string, boolean>();
-    for (const { type, exclusive } of types) {
+    const next = new Map<string, HandlerDeclaration>();
+    for (const { type, exclusive, rate } of types) {
       // Course entre deux onglets : le premier déclaré garde le type.
       const conflict = tab.handlers.has(type) ? undefined : this.conflict(tabId, type, exclusive);
       if (conflict) this.post({ kind: "refused", to: tabId, type, reason: conflict });
-      else next.set(type, exclusive);
+      else next.set(type, { exclusive, ...(rate && { rate }) });
     }
     tab.handlers = next;
     this.publishHandlers();

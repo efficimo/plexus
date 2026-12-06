@@ -26,6 +26,10 @@ function advertBytes(advert: UnsignedAdvert): Uint8Array<ArrayBuffer> {
           advert.limits.perOrigin.messages,
           advert.limits.perOrigin.burst ?? -1,
           advert.limits.perOrigin.broadcasts,
+          // Par ordre de nom : l'ordre des clés d'un objet n'est pas garanti après un transit.
+          ...Object.entries(advert.limits.types ?? {})
+            .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+            .flatMap(([type, rate]) => ["type", type, rate.messages, rate.burst ?? -1]),
         ]
       : []),
   ]);

@@ -10,6 +10,7 @@ import {
   type EventName,
   fromWireError,
   type GatewayFrame,
+  type HandlerDeclaration,
   type HandlerRegistry,
   isFrame,
   type NodeSnapshot,
@@ -61,7 +62,7 @@ export class SatellitePort implements MeshPort {
 
   private currentUser: PlexusUser;
   private registry: HandlerRegistry;
-  private readonly handlers = new Map<string, boolean>();
+  private readonly handlers = new Map<string, HandlerDeclaration>();
   /** Résultats attendus du gateway, par opération. */
   private readonly pending = new DeferredMap<string, unknown>();
   private closed = false;
@@ -143,13 +144,14 @@ export class SatellitePort implements MeshPort {
     });
     this.link = {
       role: new ObservableValue<TabRole>("satellite"),
-      register: (type, { exclusive }) => {
+      register: (type, declaration) => {
+        const { exclusive } = declaration;
         const known = this.registry[type];
         const others = (known?.tabs ?? []).filter((id) => id !== tabId);
         if (others.length > 0 && (exclusive || known?.exclusive)) {
           throw new PlexusStateError(`Another tab already handles "${type}"`);
         }
-        this.handlers.set(type, exclusive);
+        this.handlers.set(type, declaration);
         this.publishHandlers();
         return {
           unsubscribe: () => {
@@ -243,7 +245,7 @@ export class SatellitePort implements MeshPort {
   }
 
   private publishHandlers(): void {
-    const types = [...this.handlers].map(([type, exclusive]) => ({ type, exclusive }));
+    const types = [...this.handlers].map(([type, declaration]) => ({ type, ...declaration }));
     this.post({ kind: "handlers", from: this.tabId, types });
   }
 

@@ -37,7 +37,7 @@ import {
 } from "./messaging/envelope.js";
 import { PendingQueue } from "./messaging/PendingQueue.js";
 import type { ReadonlyObservable, ReadonlyObservableValue } from "./observable.js";
-import { type Rate, RateLimiter, type Refusal, resolveRate } from "./rate/limits.js";
+import { type Rate, RateLimiter, type Refusal, resolveRate, type TypeRate } from "./rate/limits.js";
 import { SendPacer } from "./rate/pacer.js";
 import { AdvertVerifier, createAdvert, type RouteAdvert } from "./routing/advert.js";
 import { type RouteOffer, Router } from "./routing/Router.js";
@@ -391,6 +391,15 @@ export class Plexus {
     await Promise.all([this.announce(), this.advertise()]);
   }
 
+  /**
+   * Limites par type déclarées là où ces types sont traités (option `rate` de `Mesh.handle`) :
+   * elles l'emportent sur `rate.types` et sont annoncées aussitôt. Sans effet avec `rate: false`.
+   */
+  setTypeRates(rates: Record<string, TypeRate>): void {
+    if (!this.limiter?.setHandlerRates(rates)) return;
+    this.advertise().catch((error) => this.error$.next({ context: "advertise", error }));
+  }
+
   get isJoined(): boolean {
     return this.joined;
   }
@@ -444,7 +453,7 @@ export class Plexus {
     dedupId?: string;
   }): Promise<void> {
     this.assertJoined();
-    await this.pace(options.to);
+    await this.pace(options.to, options.type);
     await this.emit(
       { to: options.to, type: options.type, ...dedup(options.dedupId) },
       options.body,
@@ -510,7 +519,7 @@ export class Plexus {
     const forget = () => this.pendingRequests.delete(requestId);
     reply.then(forget, forget);
     // L'attente dans la file compte dans le délai de la requête.
-    this.pace(options.to)
+    this.pace(options.to, options.type)
       .then(() => {
         // Expirée pendant l'attente : rien à envoyer.
         if (this.replies.has(requestId)) return this.emit(stamps, options.body, options.avoid);
@@ -949,6 +958,7 @@ export class Plexus {
     // Croissant même d'un redémarrage à l'autre : les voisins oublient vite l'ancienne instance.
     this.seq = Math.max(this.seq + 1, Date.now());
     const limits = this.limiter?.limits.perOrigin;
+    const types = this.limiter?.announcedTypes() ?? {};
     return createAdvert(
       this.identity,
       this.currentUser,
@@ -959,6 +969,7 @@ export class Plexus {
           ...(limits.burst !== undefined && { burst: limits.burst }),
           broadcasts: limits.broadcasts,
         },
+        ...(Object.keys(types).length > 0 && { types }),
       },
     );
   }
@@ -1069,14 +1080,18 @@ export class Plexus {
   /** Pair direct par lequel joindre `nodeId`, s'il y en a un. */
   /**
    * Attend que les limites annoncées laissent partir un envoi vers `to` : celle de la destination
-   * (son annonce de route signée) et celle du lien vers le prochain saut (sa trame `limits`).
+   * (son annonce de route signée, propre au type si elle en annonce une) et celle du lien vers le
+   * prochain saut (sa trame `limits`).
    */
-  private pace(to: string): Promise<void> {
+  private pace(to: string, type: string): Promise<void> {
     if (!this.pacer) return Promise.resolve();
     return this.pacer.acquire(`to:${to}`, () => {
       const wanted: { key: string; rate: Rate }[] = [];
-      const destination = this.router.get(to)?.advert.limits?.perOrigin;
-      if (destination) wanted.push({ key: `dest:${to}`, rate: destination });
+      const limits = this.router.get(to)?.advert.limits;
+      const typed =
+        limits?.types && Object.hasOwn(limits.types, type) ? limits.types[type] : undefined;
+      if (typed) wanted.push({ key: `dest:${to}:type:${type}`, rate: typed });
+      else if (limits) wanted.push({ key: `dest:${to}`, rate: limits.perOrigin });
       const hop = this.nextHopFor(to);
       const link = hop && this.peers.get(hop)?.limits?.perLink;
       if (hop && link) wanted.push({ key: `link:${hop}`, rate: link });
@@ -1307,7 +1322,7 @@ export class Plexus {
     if (to === this.nodeId && replyTo) return undefined;
     const origin = this.originOf(from);
     const kind = to === BROADCAST ? "broadcast" : to === this.nodeId ? "delivered" : "relayed";
-    return this.limiter.admit(origin, kind, this.isStranger(origin));
+    return this.limiter.admit(origin, kind, this.isStranger(origin), envelope.stamps.type);
   }
 
   /** Abandonne un message hors limite ; une requête reçoit `RATE_LIMITED`, tant que c'est raisonnable. */

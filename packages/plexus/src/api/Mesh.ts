@@ -4,6 +4,7 @@ import type { PlexusIdentity } from "../identity/PlexusIdentity.js";
 import type { IdentityStoreMode } from "../identity/stores/detect.js";
 import type { ReadonlyObservable, ReadonlyObservableValue } from "../observable.js";
 import { Plexus } from "../Plexus.js";
+import { checkTypeRate, type TypeRate } from "../rate/limits.js";
 import type { TabLink, TabRole } from "../tabs/protocol.js";
 import type { Capacity, DropReason, MessageRoute, PlexusEnvelope, Stamps } from "../types.js";
 import { KeyHolder, RESERVED_PREFIX } from "./devices.js";
@@ -75,6 +76,13 @@ export interface HandleOptions {
    * onglet le traite déjà, et les autres onglets ne pourront plus le déclarer.
    */
   exclusive?: boolean;
+  /**
+   * Limite de débit propre à ce type, à l'arrivée : elle remplace `rate.types[type]` et
+   * `rate.perOrigin` pour les messages et requêtes adressés à ce nœud (`docs/rate-limit.md`).
+   * Annoncée aux pairs sauf `announce: false`. Entre onglets, celle de l'onglet qui reçoit
+   * les requêtes du type (le plus ancien) s'applique.
+   */
+  rate?: TypeRate;
 }
 
 /** Flux de diagnostic : utiles pour comprendre, inutiles pour faire fonctionner l'application. */
@@ -125,7 +133,7 @@ export class Mesh {
   private readonly errors$ = new Observable<{ context: string; error: unknown }>();
   private readonly handlers = new Map<
     string,
-    { handler: RequestHandler; subscription: Subscription; parse?: Parse }
+    { handler: RequestHandler; subscription: Subscription; parse?: Parse; rate?: TypeRate }
   >();
   private readonly subscriptions: SubscriptionInterface[];
   private readonly avoid: string[];
@@ -330,18 +338,32 @@ export class Mesh {
     if (this.handlers.has(type)) {
       throw new PlexusStateError(`A handler is already registered for "${type}"`);
     }
-    const declared = this.tabs?.register(type, { exclusive: options.exclusive ?? false });
+    if (options.rate) checkTypeRate(type, options.rate);
+    const declaration = {
+      exclusive: options.exclusive ?? false,
+      ...(options.rate && { rate: { ...options.rate } }),
+    };
+    const declared = this.tabs?.register(type, declaration);
     const subscription: Subscription = new Subscription(
       {},
       () => {
         if (this.handlers.get(type)?.subscription !== subscription) return;
         this.handlers.delete(type);
         declared?.unsubscribe();
+        if (!this.tabs && declaration.rate) this.publishRates();
       },
       (context, error) => this.errors$.next({ context, error }),
     );
-    this.handlers.set(type, { handler, subscription, parse });
+    this.handlers.set(type, { handler, subscription, parse, rate: declaration.rate });
+    if (!this.tabs && declaration.rate) this.publishRates();
     return subscription;
+  }
+
+  /** Sans onglets, le nœud est ici : ses limites par type suivent les handlers de ce `Mesh`. */
+  private publishRates(): void {
+    const rates: Record<string, TypeRate> = {};
+    for (const [type, { rate }] of this.handlers) if (rate) rates[type] = rate;
+    this.port.setTypeRates?.(rates);
   }
 
   /** Vue typée sur un seul type de message, avec validation facultative du corps reçu. */

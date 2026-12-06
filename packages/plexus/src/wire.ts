@@ -12,6 +12,8 @@ export const MAX_AVOID = 32;
 export const MAX_METADATA_BYTES = 2_048;
 /** Nombre maximal de routes par trame `routes` ou de nœuds par trame `withdraw`. */
 export const MAX_ROUTES_PER_FRAME = 1_024;
+/** Nombre maximal de types annoncés avec leur propre limite (`RouteAdvert.limits.types`). */
+export const MAX_ANNOUNCED_TYPES = 32;
 
 const text = (max: number) => z.string().check(z.maxLength(max));
 const id = () => z.string().check(z.minLength(1), z.maxLength(128));
@@ -27,6 +29,14 @@ export const AnnouncedRateSchema = z.object({ messages: rate(), burst: z.optiona
 /** Limites qu'un nœud annonce à tout le maillage, dans son annonce de route signée. */
 export const AnnouncedLimitsSchema = z.object({
   perOrigin: z.object({ messages: rate(), burst: z.optional(rate()), broadcasts: rate() }),
+  /** Limites propres à certains types de messages adressés, à la place de `perOrigin`. */
+  types: z.optional(
+    z.record(text(256), AnnouncedRateSchema).check(
+      z.refine((types) => Object.keys(types).length <= MAX_ANNOUNCED_TYPES, {
+        message: `At most ${MAX_ANNOUNCED_TYPES} announced types`,
+      }),
+    ),
+  ),
 });
 
 function metadataSize(metadata: Record<string, unknown>): number {

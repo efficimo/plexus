@@ -100,7 +100,8 @@ each one reaches the opposite node through a relay (`relayé`, `via …`).
 | Signed end-to-end acknowledgements, neighbour reputation (black-hole defence)              | ⏳ planned |
 | Rate limits per direct neighbour and per sending user, presets, Sybil bucket               | ✅         |
 | Announced limits and sending queue: an honest sender is never refused                      | ✅         |
-| Per-type and per-peer rate overrides                                                       | ⏳ planned |
+| Per-type rate overrides, announced and followed by senders                                 | ✅         |
+| Per-peer rate overrides                                                                    | ⏳ planned |
 | One node per browser, shared by its tabs (Web Locks election)                              | ✅         |
 | Gateway handover when the tab holding the node closes                                      | ✅         |
 | Message errors per stream: `subscribe(…).catch(…).finally(…)`                              | ✅         |
@@ -328,8 +329,21 @@ try {
 }
 ```
 
-Per-type and per-peer overrides are designed in [`docs/rate-limit.md`](docs/rate-limit.md) and
-come next.
+A message type can have its own limit, in the configuration or where it is handled (the latter
+wins). It replaces the per-user limit for messages and requests addressed to this node, is
+announced in the signed route advert (unless `announce: false`, at most 32 types), and senders
+pace themselves on it:
+
+```typescript
+await Plexus.connect(lobby, {
+  limits: { rate: { types: { search: { messages: 2, burst: 5 } } } },
+});
+mesh.handle("upload", onUpload, { rate: { messages: 1, burst: 2 } });
+mesh.handle("audit", onAudit, { rate: { messages: 1, announce: false } }); // not announced
+```
+
+Between the tabs of a browser, the limit of the oldest tab handling the type applies. Per-peer
+overrides are designed in [`docs/rate-limit.md`](docs/rate-limit.md) and come next.
 
 #### Nodes to avoid, accountable relays
 
