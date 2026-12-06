@@ -17,11 +17,13 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  deploy:
+  # Construction et déploiement séparés, comme dans le workflow Pages de GitHub :
+  # - deploy-pages lit l'artefact dans un autre job, une fois l'upload visible par l'API
+  #   (dans le même job, il l'a cherché moins d'une seconde après l'upload : 0 trouvé) ;
+  # - relancer « les jobs en échec » ne relance que le déploiement, sans second artefact
+  #   du même nom (que deploy-pages refuse).
+  build:
     runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v7
 
@@ -44,5 +46,12 @@ jobs:
         with:
           path: demo/dist
 
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
       - id: deployment
         uses: actions/deploy-pages@v5
