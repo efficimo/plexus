@@ -427,6 +427,12 @@ simulés dans un même processus.
 
 ## Écarts avec l'implémentation
 
+- **Erreurs de message par flux** (ajout) : `mesh.messages`, `channel.messages`, `peer.messages` et
+  `handle` renvoient un abonnement chaînable, `subscribe(…).catch(…).finally(…)`. `.catch` reçoit
+  un `MessageError` discriminé par `kind` (`invalid`, `handler`, `crossed`, `dropped`) sans
+  arrêter le flux ; `.finally` est appelé une fois à l'arrêt. `dropped` ne porte qu'un
+  `claimedFrom`, jamais un `Peer` : rien n'en est vérifié. Pas de `.then`, pour qu'`await` ne
+  prenne pas l'abonnement pour une promesse.
 - **`Mesh` est une classe distincte** de `Plexus` (question « Nom » tranchée) : `Plexus.connect`
   retourne un `Mesh`, qui ne voit son nœud que par un `MeshPort` (`mesh.port`) : les membres de
   `Plexus` dont la façade a besoin. `mesh.plexus` donne le `Plexus` lui-même quand il y en a un.
