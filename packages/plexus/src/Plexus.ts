@@ -920,11 +920,14 @@ export class Plexus {
       });
     }
     this.nodes$.next(nodes);
-    this.users$.next(this.groupUsers(nodes));
+    this.users$.next(this.groupUsers(nodes, profiles));
     this.capacity$.next({ maxDirect: this.config.maxDirect, freeSlots: this.freeSlots() });
   }
 
-  private groupUsers(nodes: Record<string, NodeEntry>): Record<string, UserEntry> {
+  private groupUsers(
+    nodes: Record<string, NodeEntry>,
+    profiles: Map<string, UserProfile>,
+  ): Record<string, UserEntry> {
     const users: Record<string, UserEntry> = {};
     for (const nodeId of Object.keys(nodes).sort()) {
       const { userId, metadata } = nodes[nodeId];
@@ -934,7 +937,8 @@ export class Plexus {
         continue;
       }
       const { userPublicKey } = (this.userOf(nodeId) as PlexusUser).certificate;
-      users[userId] = { userId, publicKey: userPublicKey, metadata, nodeIds: [nodeId] };
+      const profile = profiles.get(userId) as UserProfile;
+      users[userId] = { userId, publicKey: userPublicKey, metadata, profile, nodeIds: [nodeId] };
     }
     return users;
   }

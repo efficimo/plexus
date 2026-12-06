@@ -5,7 +5,7 @@ import {
   type NodeCertificateSchema,
   PlexusUserSchema,
   UserMetadataSchema,
-  type UserProfileSchema,
+  UserProfileSchema,
 } from "../wire.js";
 import { canonicalBytes } from "./encoding.js";
 import { PlexusIdentity } from "./PlexusIdentity.js";
@@ -98,6 +98,22 @@ export async function createPlexusUser(
 
 export function summarize(user: PlexusUser): UserSummary {
   return { userId: user.certificate.userId, metadata: user.profile.metadata };
+}
+
+/**
+ * Vérifie un profil seul, sans certificat de nœud : `userId` empreinte de `userPublicKey`, profil
+ * signé par cette clé et de taille bornée (schéma). Sert à relire un profil rangé.
+ */
+export async function verifyProfile(profile: unknown): Promise<boolean> {
+  const parsed = UserProfileSchema.safeParse(profile);
+  if (!parsed.success) return false;
+  const { userId, userPublicKey, signature } = parsed.data;
+  return (
+    (await PlexusIdentity.nodeIdOf(userPublicKey).catch(() => null)) === userId &&
+    (await PlexusIdentity.verify(userPublicKey, profileBytes(parsed.data), signature).catch(
+      () => false,
+    ))
+  );
 }
 
 /**

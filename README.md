@@ -370,6 +370,21 @@ Anyone can read a profile; nobody can forge one, nor claim someone else's `userI
 (see [Tabs](#tabs-one-node-per-browser)). My other devices are other nodes of the same user,
 grouped in `mesh.users`: `mesh.me.user.nodes` lists them.
 
+`mesh.users` holds only users reachable now. `mesh.seen` also remembers those who left: online
+ones first, then from the most recently seen, each with `online`, `lastSeen` and their latest
+profile. It keeps 500 users for 30 days (`connect({ seen: { maxUsers, ttlMs } })`), forgets those
+never met as a direct peer first, and `mesh.forget(userId?)` erases one user or all of them;
+`seen: false` keeps online users only. It lives in memory for now (see
+[docs/seen.md](docs/seen.md)).
+
+```typescript
+mesh.seen.subscribe((users) => {
+  for (const { profile, online, lastSeen } of users) {
+    console.log(profile.name, online ? "online" : `seen ${new Date(lastSeen).toLocaleString()}`);
+  }
+});
+```
+
 The user key is the one to back up; a node key can be re-created, then certified again. A
 certificate cannot be revoked yet: a lost device stays certified until the user key is replaced.
 

@@ -23,6 +23,7 @@ export { Channel, Mesh, NO_HANDLER } from "./api/Mesh.js";
 export type { MeshPort } from "./api/port.js";
 export type { StandardSchema } from "./api/schema.js";
 export { PlexusValidationError } from "./api/schema.js";
+export type { SeenOptions, SeenUser } from "./api/seen.js";
 export type {
   MessageError,
   MessageObserver,

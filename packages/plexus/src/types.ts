@@ -1,6 +1,6 @@
 import type * as z from "zod/mini";
 import type { PlexusIdentity, PublicKeyJwk } from "./identity/PlexusIdentity.js";
-import type { PlexusUser, UserMetadata } from "./identity/user.js";
+import type { PlexusUser, UserMetadata, UserProfile } from "./identity/user.js";
 import type { Lobby } from "./lobby/Lobby.js";
 import type { RateOptions } from "./rate/limits.js";
 import type { PeerTransport } from "./transport/PeerTransport.js";
@@ -155,5 +155,7 @@ export interface UserEntry {
   publicKey: PublicKeyJwk;
   /** Métadonnées du profil le plus récent vu parmi ses nœuds. */
   metadata: UserMetadata;
+  /** Ce profil, signé par la clé de l'utilisateur : il se vérifie seul (`verifyProfile`). */
+  profile: UserProfile;
   nodeIds: string[];
 }

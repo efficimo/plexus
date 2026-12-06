@@ -18,6 +18,7 @@ import {
 } from "./handles.js";
 import type { MeshPort } from "./port.js";
 import { PlexusValidationError, type StandardSchema, validate } from "./schema.js";
+import { SeenBook, type SeenOptions, type SeenUser } from "./seen.js";
 import {
   type MessageError,
   MessageFeed,
@@ -54,6 +55,8 @@ export interface MeshOptions {
   userIdentity?: PlexusIdentity;
   /** Nœuds à éviter par défaut pour chaque envoi. */
   avoid?: string[];
+  /** Carnet des utilisateurs vus (`seen`). `false` : seulement ceux en ligne. */
+  seen?: false | SeenOptions;
   /** Renseigné par `Plexus.connect` quand les onglets du navigateur partagent un nœud. */
   tabs?: TabLink;
   /**
@@ -98,6 +101,11 @@ function errorPayload(error: unknown): { error: string } {
 export class Mesh {
   readonly peers: ReadonlyObservableValue<Peer[]>;
   readonly users: ReadonlyObservableValue<User[]>;
+  /**
+   * Utilisateurs connus, en ligne ou non : ceux en ligne d'abord, puis du plus récemment vu au
+   * plus ancien. Pour leur écrire, passer par `users`.
+   */
+  readonly seen: ReadonlyObservableValue<SeenUser[]>;
   readonly me: Me;
   /**
    * Tous les messages reçus (hors requêtes, voir `handle`). `.catch` reçoit ce qui est arrivé à
@@ -108,6 +116,7 @@ export class Mesh {
   readonly storage: StorageModes;
 
   private readonly directory: Directory;
+  private readonly seenBook: SeenBook;
   private readonly messages$: MessageFeed;
   private readonly errors$ = new Observable<{ context: string; error: unknown }>();
   private readonly handlers = new Map<
@@ -141,6 +150,9 @@ export class Mesh {
     this.directory = new Directory(port, { avoid: this.avoid }, role, this.keyHolder, report);
     this.peers = this.directory.peers$;
     this.users = this.directory.users$;
+    this.seenBook = new SeenBook(() => port.userId, options.seen);
+    this.seenBook.observe(port.users.getValue(), port.nodes.getValue());
+    this.seen = this.seenBook.users;
     this.me = this.directory.me;
     this.messages = this.messages$;
     this.diagnostics = {
@@ -151,6 +163,7 @@ export class Mesh {
     };
     this.subscriptions = [
       port.onError.subscribe((error) => this.errors$.next(error)),
+      port.users.subscribe((users) => this.seenBook.observe(users, port.nodes.getValue())),
       port.onMessageReceived.subscribe(({ stamps, body, user, route }) => {
         const from = this.directory.peerFor(stamps.from, user?.userId, route.path.length + 1);
         const message = { from, type: stamps.type, body, route };
@@ -322,6 +335,11 @@ export class Mesh {
   }
 
   /** Quitte le maillage et libère les abonnements. */
+  /** Oublie un utilisateur du carnet (`seen`), ou tout le carnet sans argument. */
+  async forget(userId?: string): Promise<void> {
+    this.seenBook.forget(userId);
+  }
+
   async close(): Promise<void> {
     for (const subscription of this.subscriptions) subscription.unsubscribe();
     for (const { subscription } of [...this.handlers.values()]) subscription.unsubscribe();

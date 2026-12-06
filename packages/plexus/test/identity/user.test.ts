@@ -8,6 +8,7 @@ import {
   MAX_METADATA_BYTES,
   signProfile,
   UserVerifier,
+  verifyProfile,
 } from "../../src/identity/user.js";
 
 async function setup() {
@@ -94,5 +95,17 @@ describe("Utilisateur", () => {
     );
     await assert.rejects(signProfile(alice, [] as never), PlexusIdentityError);
     assert.equal(await new UserVerifier().verify({ certificate: {} }, "x"), false);
+  });
+
+  it("verifyProfile : un profil se vérifie seul, sans certificat de nœud", async () => {
+    const { alice } = await setup();
+    const mallory = await PlexusIdentity.generate();
+    const profile = await signProfile(alice, { name: "Alice" });
+    assert.equal(await verifyProfile(profile), true);
+    assert.equal(await verifyProfile({ ...profile, metadata: { name: "Mallory" } }), false);
+    // Signé par une autre clé que celle dont `userId` est l'empreinte.
+    const forged = await signProfile(mallory, { name: "Alice" });
+    assert.equal(await verifyProfile({ ...forged, userId: alice.nodeId }), false);
+    assert.equal(await verifyProfile({ userId: "x" }), false);
   });
 });
