@@ -33,6 +33,7 @@ export {
   PlexusInviteError,
   PlexusLobbyError,
   PlexusNoRouteError,
+  PlexusRateLimitError,
   PlexusRemoteError,
   PlexusStateError,
   PlexusTimeoutError,

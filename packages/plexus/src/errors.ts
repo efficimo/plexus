@@ -42,6 +42,21 @@ export class PlexusLobbyError extends Error {
   }
 }
 
+/**
+ * Envoi refusé localement : la file d'attente de l'émetteur est pleine, ou l'attente dépasserait
+ * `rate.queue.maxWaitMs`. Les limites annoncées par les pairs ne laissent pas partir plus vite.
+ */
+export class PlexusRateLimitError extends Error {
+  /** Attente estimée, en millisecondes, avant qu'un envoi puisse partir. */
+  readonly retryAfter: number;
+
+  constructor(retryAfter: number, message = `Rate limit reached: retry in ${retryAfter}ms`) {
+    super(message);
+    this.name = "PlexusRateLimitError";
+    this.retryAfter = retryAfter;
+  }
+}
+
 /** Opération impossible dans l'état courant du nœud (pas encore rejoint, ou déjà quitté). */
 export class PlexusStateError extends Error {
   constructor(message: string, options?: { cause?: unknown }) {

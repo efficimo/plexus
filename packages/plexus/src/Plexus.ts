@@ -36,7 +36,8 @@ import {
 } from "./messaging/envelope.js";
 import { PendingQueue } from "./messaging/PendingQueue.js";
 import type { ReadonlyObservable, ReadonlyObservableValue } from "./observable.js";
-import { RateLimiter, type Refusal, resolveRate } from "./rate/limits.js";
+import { type Rate, RateLimiter, type Refusal, resolveRate } from "./rate/limits.js";
+import { SendPacer } from "./rate/pacer.js";
 import { AdvertVerifier, createAdvert, type RouteAdvert } from "./routing/advert.js";
 import { type RouteOffer, Router } from "./routing/Router.js";
 import { Scheduler } from "./scheduler/Scheduler.js";
@@ -128,7 +129,15 @@ interface Peer {
   lastSeen: number;
   /** Ouverture du lien : un utilisateur cesse d'être étranger après `rate.strangerMs`. */
   since: number;
+  /** Ce que ce voisin accepte de moi (trame `limits`), une fois reçu. */
+  limits?: LinkLimits;
   unsubscribe(): void;
+}
+
+/** Ce qu'un voisin direct accepte de moi, annoncé par sa trame `limits`. */
+interface LinkLimits {
+  perLink: Rate;
+  broadcasts: Rate;
 }
 
 /** Une requête reçue garde sa place parmi les requêtes en cours au plus ce temps. */
@@ -229,6 +238,8 @@ export class Plexus {
   private readonly dedupRequests: ExpiringMap<DedupRequest>;
   private lastOverflowReport = 0;
   private readonly limiter?: RateLimiter;
+  /** File de l'émetteur, réglée sur les limites annoncées par les pairs. */
+  private readonly pacer?: SendPacer;
   /** Dernier signalement de trames refusées, par voisin : un par seconde au plus. */
   private readonly linkReports = new Map<string, number>();
   private readonly fingerprints = new Fingerprints();
@@ -302,7 +313,10 @@ export class Plexus {
     };
     this.acceptPeer = config.acceptPeer;
     const rate = resolveRate(config.rate);
-    if (rate) this.limiter = new RateLimiter(rate);
+    if (rate) {
+      this.limiter = new RateLimiter(rate);
+      this.pacer = new SendPacer(rate.queue);
+    }
     const onOverflow = () => this.reportDedupOverflow();
     this.seen = new SeenMessages(this.config.replayWindowMs, { onOverflow });
     this.dedupMessages = new ExpiringMap({ onOverflow });
@@ -393,6 +407,7 @@ export class Plexus {
       pending.reject(new PlexusStateError(`Node left before request ${requestId} completed`));
     }
     this.pendingRequests.clear();
+    this.pacer?.clear(new PlexusStateError("Node left before the message could be sent"));
     for (const message of this.pending.clear()) {
       message.reject(new PlexusStateError("Node left before the message could be routed"));
     }
@@ -422,6 +437,7 @@ export class Plexus {
     dedupId?: string;
   }): Promise<void> {
     this.assertJoined();
+    await this.pace(options.to);
     await this.emit(
       { to: options.to, type: options.type, ...dedup(options.dedupId) },
       options.body,
@@ -440,6 +456,7 @@ export class Plexus {
     dedupId?: string;
   }): Promise<number> {
     this.assertJoined();
+    await this.paceBroadcast();
     // Pas de destinataire unique : un broadcast part en clair, lisible par tout le maillage.
     const envelope = await this.sign(
       { from: this.nodeId, to: BROADCAST, type: options.type, ...dedup(options.dedupId) },
@@ -490,11 +507,19 @@ export class Plexus {
         timer,
         sentAt: Date.now(),
       });
-      this.emit(stamps, options.body, options.avoid).catch((error) => {
-        if (!this.pendingRequests.delete(requestId)) return;
-        clearTimeout(timer);
-        reject(error);
-      });
+      // L'attente dans la file compte dans le délai de la requête.
+      this.pace(options.to)
+        .then(() => {
+          // Expirée pendant l'attente : rien à envoyer.
+          if (this.pendingRequests.has(requestId)) {
+            return this.emit(stamps, options.body, options.avoid);
+          }
+        })
+        .catch((error) => {
+          if (!this.pendingRequests.delete(requestId)) return;
+          clearTimeout(timer);
+          reject(error);
+        });
     });
   }
 
@@ -909,7 +934,19 @@ export class Plexus {
   private nextAdvert(): Promise<RouteAdvert> {
     // Croissant même d'un redémarrage à l'autre : les voisins oublient vite l'ancienne instance.
     this.seq = Math.max(this.seq + 1, Date.now());
-    return createAdvert(this.identity, this.currentUser, this.seq);
+    const limits = this.limiter?.limits.perOrigin;
+    return createAdvert(
+      this.identity,
+      this.currentUser,
+      this.seq,
+      limits && {
+        perOrigin: {
+          messages: limits.messages,
+          ...(limits.burst !== undefined && { burst: limits.burst }),
+          broadcasts: limits.broadcasts,
+        },
+      },
+    );
   }
 
   /** Renouvelle l'annonce du nœud et l'envoie à ses voisins, qui la propagent. */
@@ -926,6 +963,15 @@ export class Plexus {
     // Un numéro neuf, pour qu'un voisin qui nous avait perdus nous reprenne aussitôt.
     const advert = await this.nextAdvert();
     if (!this.peers.has(nodeId)) return;
+    const limits = this.limiter?.limits;
+    if (limits) {
+      // Avant les routes : le voisin règle son débit vers moi avant d'envoyer.
+      this.sendFrame(nodeId, {
+        control: "limits",
+        perLink: limits.perLink,
+        broadcasts: { messages: limits.perOrigin.broadcasts },
+      });
+    }
     this.sendFrame(nodeId, {
       control: "routes",
       offers: [{ advert, distance: 0 }, ...this.router.exportFor(nodeId)],
@@ -933,6 +979,11 @@ export class Plexus {
   }
 
   private async receiveControl(from: string, frame: ControlFrame): Promise<void> {
+    if (frame.control === "limits") {
+      const peer = this.peers.get(from);
+      if (peer) peer.limits = { perLink: frame.perLink, broadcasts: frame.broadcasts };
+      return;
+    }
     if (frame.control === "withdraw") {
       this.routesLost(this.router.withdraw(from, frame.nodeIds));
       this.publishState();
@@ -1002,6 +1053,38 @@ export class Plexus {
   }
 
   /** Pair direct par lequel joindre `nodeId`, s'il y en a un. */
+  /**
+   * Attend que les limites annoncées laissent partir un envoi vers `to` : celle de la destination
+   * (son annonce de route signée) et celle du lien vers le prochain saut (sa trame `limits`).
+   */
+  private pace(to: string): Promise<void> {
+    if (!this.pacer) return Promise.resolve();
+    return this.pacer.acquire(`to:${to}`, () => {
+      const wanted: { key: string; rate: Rate }[] = [];
+      const destination = this.router.get(to)?.advert.limits?.perOrigin;
+      if (destination) wanted.push({ key: `dest:${to}`, rate: destination });
+      const hop = this.nextHopFor(to);
+      const link = hop && this.peers.get(hop)?.limits?.perLink;
+      if (hop && link) wanted.push({ key: `link:${hop}`, rate: link });
+      return wanted;
+    });
+  }
+
+  /** Un broadcast part vers chaque voisin : il attend leurs limites de lien et de broadcast. */
+  private paceBroadcast(): Promise<void> {
+    if (!this.pacer) return Promise.resolve();
+    return this.pacer.acquire("broadcast", () =>
+      [...this.peers].flatMap(([nodeId, { limits }]) =>
+        limits
+          ? [
+              { key: `link:${nodeId}`, rate: limits.perLink },
+              { key: `broadcast:${nodeId}`, rate: limits.broadcasts },
+            ]
+          : [],
+      ),
+    );
+  }
+
   private nextHopFor(nodeId: string): string | undefined {
     if (this.peers.has(nodeId)) return nodeId;
     const route = this.router.get(nodeId);

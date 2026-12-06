@@ -19,6 +19,15 @@ function advertBytes(advert: UnsignedAdvert): Uint8Array<ArrayBuffer> {
     advert.publicKey.y,
     advert.seq,
     advert.issuedAt,
+    // Les limites sont signées : un relais ne peut pas les modifier.
+    ...(advert.limits
+      ? [
+          "limits",
+          advert.limits.perOrigin.messages,
+          advert.limits.perOrigin.burst ?? -1,
+          advert.limits.perOrigin.broadcasts,
+        ]
+      : []),
   ]);
 }
 
@@ -26,6 +35,7 @@ export async function createAdvert(
   identity: PlexusIdentity,
   user: PlexusUser,
   seq: number,
+  limits?: RouteAdvert["limits"],
 ): Promise<RouteAdvert> {
   const unsigned: UnsignedAdvert = {
     nodeId: identity.nodeId,
@@ -33,6 +43,7 @@ export async function createAdvert(
     publicKey: identity.publicKey,
     seq,
     issuedAt: Date.now(),
+    ...(limits && { limits }),
   };
   return { ...unsigned, signature: await identity.sign(advertBytes(unsigned)) };
 }
@@ -50,12 +61,15 @@ export class AdvertVerifier {
     const parsed = RouteAdvertSchema.safeParse(value);
     if (!parsed.success) return false;
     const advert = parsed.data;
-    const key = `${advert.nodeId}|${advert.seq}|${advert.signature}`;
+    const bytes = advertBytes(advert);
+    // La clé couvre tout ce qui est signé : une annonce modifiée qui garde sa signature n'est pas
+    // tenue pour valide parce que l'originale l'était.
+    const key = `${advert.signature}|${new TextDecoder().decode(bytes)}`;
     const cached = this.cache.get(key);
     if (cached !== undefined) return cached;
     const valid =
       (await PlexusIdentity.nodeIdOf(advert.publicKey).catch(() => null)) === advert.nodeId &&
-      (await PlexusIdentity.verify(advert.publicKey, advertBytes(advert), advert.signature)) &&
+      (await PlexusIdentity.verify(advert.publicKey, bytes, advert.signature)) &&
       (await this.users.verify(advert.user, advert.nodeId));
     if (this.cache.size >= this.maxEntries) {
       const oldest = this.cache.keys().next().value;
