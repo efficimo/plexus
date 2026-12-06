@@ -451,6 +451,9 @@ async function startNode(
 
   const plexus = new Plexus({
     ...base,
+    // Un appareil invité range son certificat, profil compris : sans cette réécriture, il
+    // repartirait du profil de l'invitation à chaque démarrage.
+    onUserChange: invited ? remember : undefined,
     user:
       invited ??
       (await createPlexusUser(userIdentity as PlexusIdentity, nodeIdentity, options.profile ?? {})),

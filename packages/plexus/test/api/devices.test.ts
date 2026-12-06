@@ -189,6 +189,35 @@ describe("Appareils : invitation et profil relayé", () => {
     assert.equal(reloaded.me.user.holdsKey, false);
   });
 
+  it("un appareil invité garde le dernier profil adopté d'un démarrage à l'autre", async () => {
+    w = world();
+    const laptop = await w.connect("alice");
+    const browser = {
+      store: "auto" as const,
+      namespace: `ns-${crypto.randomUUID()}`,
+      storage: mapStorage(),
+    };
+    const tab = await PlexusIdentity.generate();
+    const phone = await w.connect("phone", {
+      node: tab,
+      identity: browser,
+      invite: (await laptop.me.user.inviteDevice()).token,
+    });
+    await waitFor(() => otherNodes(phone).includes(laptop.me.nodeId), { label: "invitant vu" });
+
+    // Renommage depuis l'appareil qui détient la clé : l'invité adopte le nouveau profil.
+    await laptop.me.user.setProfile({ name: "Alice B." });
+    await waitFor(() => phone.me.user.profile.getValue().name === "Alice B.", {
+      label: "profil adopté",
+    });
+
+    // Redémarrage sans l'invitant : le profil rangé est le dernier adopté.
+    await phone.close();
+    await laptop.close();
+    const reloaded = await w.connect("phone", { node: tab, identity: browser });
+    assert.equal(reloaded.me.user.profile.getValue().name, "Alice B.");
+  });
+
   it("le préfixe plexus: est réservé", async () => {
     w = world();
     const mesh = await w.connect("alice");
