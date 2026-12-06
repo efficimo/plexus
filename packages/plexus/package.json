@@ -58,7 +58,7 @@
   "sideEffects": false,
   "dependencies": {
     "@efficimo/cache": "^0.1.1",
-    "@efficimo/cipher": "^0.1.0",
+    "@efficimo/cipher": "^0.1.1",
     "@efficimo/deferred-promise": "^0.5.0",
     "@efficimo/observable": "^0.7.0",
     "zod": "^4.6.7"
