@@ -1,3 +1,4 @@
+import { DeferredPromise } from "@efficimo/deferred-promise";
 import { PlexusStateError } from "../errors.js";
 import { importIdentityBackup } from "../identity/backup.js";
 import type { DeviceDelegation } from "../identity/device.js";
@@ -180,17 +181,15 @@ function lockWith(
   ifAvailable: boolean,
 ): Promise<(() => void) | undefined> {
   return new Promise((resolve, reject) => {
-    let release!: () => void;
-    const held = new Promise<void>((done) => {
-      release = done;
-    });
+    // Le verrou est gardé tant que `held` n'est pas résolue.
+    const held = new DeferredPromise<void>();
     environment
       .lock(name, { ifAvailable }, (granted) => {
         if (!granted) {
           resolve(undefined);
           return;
         }
-        resolve(release);
+        resolve(() => held.resolve());
         return held;
       })
       .catch(reject);

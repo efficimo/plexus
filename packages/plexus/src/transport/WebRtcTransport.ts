@@ -1,3 +1,4 @@
+import { DeferredPromise } from "@efficimo/deferred-promise";
 import { Observable } from "@efficimo/observable";
 import type { PeerLink, PeerTransport, PendingAnswer, PendingOffer } from "./PeerTransport.js";
 
@@ -90,10 +91,7 @@ export class WebRtcTransport implements PeerTransport {
       await pc.setRemoteDescription({ type: "offer", sdp: offerSdp });
       await pc.setLocalDescription(await pc.createAnswer());
       const sdp = await this.gatheredDescription(pc);
-      let cancel: (reason: Error) => void = () => {};
-      const cancelled = new Promise<never>((_, reject) => {
-        cancel = reject;
-      });
+      const cancelled = new DeferredPromise<never>();
       const link = Promise.race([incoming.then(waitOpen), cancelled]).then(
         (channel) => new WebRtcLink(remoteId, pc, channel),
       );
@@ -101,7 +99,7 @@ export class WebRtcTransport implements PeerTransport {
       return {
         sdp,
         link,
-        cancel: () => cancel(new Error("Answer cancelled")),
+        cancel: () => cancelled.reject(new Error("Answer cancelled")),
       };
     } catch (error) {
       pc.close();

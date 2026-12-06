@@ -1,5 +1,5 @@
+import { DeferredPromise } from "@efficimo/deferred-promise";
 import { Observable } from "@efficimo/observable";
-import { type Deferred, deferred } from "./deferred.js";
 import type { PeerLink, PeerTransport, PendingAnswer, PendingOffer } from "./PeerTransport.js";
 
 class MemoryLink implements PeerLink {
@@ -30,7 +30,7 @@ class MemoryLink implements PeerLink {
 interface MemorySession {
   offerer: string;
   answerer: string;
-  answererLink?: Deferred<PeerLink>;
+  answererLink?: DeferredPromise<PeerLink>;
 }
 
 /** Réseau simulé partagé par les `MemoryTransport` d'un même test. */
@@ -77,13 +77,15 @@ export class MemoryTransport implements PeerTransport {
     if (!session || session.offerer !== remoteId || session.answerer !== this.localId) {
       throw new Error("Unknown memory session");
     }
-    const link = deferred<PeerLink>();
+    const link = new DeferredPromise<PeerLink>();
+    // Une annulation sans consommateur ne doit pas lever d'« unhandled rejection ».
+    link.catch(() => {});
     if (!this.network.unreachable.has(this.localId)) {
       session.answererLink = link;
     }
     return {
       sdp: offerSdp,
-      link: link.promise,
+      link,
       cancel: () => link.reject(new Error("Answer cancelled")),
     };
   }

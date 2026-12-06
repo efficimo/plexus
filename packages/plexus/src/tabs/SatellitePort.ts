@@ -1,3 +1,4 @@
+import { DeferredMap } from "@efficimo/deferred-promise";
 import { Observable, ObservableValue } from "@efficimo/observable";
 import type { MeshPort } from "../api/port.js";
 import { PlexusStateError, PlexusTimeoutError } from "../errors.js";
@@ -61,14 +62,8 @@ export class SatellitePort implements MeshPort {
   private currentUser: PlexusUser;
   private registry: HandlerRegistry;
   private readonly handlers = new Map<string, boolean>();
-  private readonly pending = new Map<
-    string,
-    {
-      resolve(value: unknown): void;
-      reject(error: Error): void;
-      timer: ReturnType<typeof setTimeout>;
-    }
-  >();
+  /** Résultats attendus du gateway, par opération. */
+  private readonly pending = new DeferredMap<string, unknown>();
   private closed = false;
 
   private readonly watch = new AbortController();
@@ -197,11 +192,7 @@ export class SatellitePort implements MeshPort {
     this.closed = true;
     this.watch.abort();
     this.channel.close();
-    for (const [id, pending] of this.pending) {
-      this.pending.delete(id);
-      clearTimeout(pending.timer);
-      pending.reject(new PlexusStateError(reason));
-    }
+    this.pending.clear(new PlexusStateError(reason));
   }
 
   async updateProfile(profile: Parameters<Plexus["updateProfile"]>[0]): Promise<void> {
@@ -228,18 +219,17 @@ export class SatellitePort implements MeshPort {
       requestTimeout === undefined
         ? this.operationTimeoutMs
         : Math.max(this.operationTimeoutMs, requestTimeout + REQUEST_MARGIN_MS);
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.pending.delete(id);
-        reject(new PlexusTimeoutError(id, timeoutMs));
-      }, timeoutMs);
-      this.pending.set(id, { resolve, reject, timer });
-      if (!this.post({ kind: "op", from: this.tabId, id, op, args })) {
-        this.pending.delete(id);
-        clearTimeout(timer);
-        reject(new PlexusStateError("The message could not be passed to the gateway tab"));
-      }
+    const result = this.pending.create(id, {
+      timeoutMs,
+      timeout: () => new PlexusTimeoutError(id, timeoutMs),
     });
+    if (!this.post({ kind: "op", from: this.tabId, id, op, args })) {
+      this.pending.reject(
+        id,
+        new PlexusStateError("The message could not be passed to the gateway tab"),
+      );
+    }
+    return result;
   }
 
   private post(frame: SatelliteFrame): boolean {
@@ -285,12 +275,8 @@ export class SatellitePort implements MeshPort {
         return;
       case "result": {
         if (frame.to !== this.tabId) return;
-        const pending = this.pending.get(frame.id);
-        if (!pending) return;
-        this.pending.delete(frame.id);
-        clearTimeout(pending.timer);
-        if (frame.ok) pending.resolve(frame.value);
-        else pending.reject(fromWireError(frame.error));
+        if (frame.ok) this.pending.resolve(frame.id, frame.value);
+        else this.pending.reject(frame.id, fromWireError(frame.error));
         return;
       }
       case "refused":

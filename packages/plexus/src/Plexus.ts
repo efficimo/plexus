@@ -1,3 +1,4 @@
+import { DeferredMap } from "@efficimo/deferred-promise";
 import { Observable, ObservableValue } from "@efficimo/observable";
 import * as z from "zod/mini";
 import { type ConnectOptions, connect } from "./api/connect.js";
@@ -117,11 +118,9 @@ interface PendingConnection {
   answer?: PendingAnswer;
 }
 
+/** Une requête en attente : seul `to` peut y répondre ; `sentAt` donne la latence. */
 interface PendingRequest {
   to: string;
-  resolve(body: unknown): void;
-  reject(error: Error): void;
-  timer: ReturnType<typeof setTimeout>;
   sentAt: number;
 }
 
@@ -228,6 +227,8 @@ export class Plexus {
   private readonly connecting = new Map<string, PendingConnection>();
   /** Nœuds à ne pas relancer avant l'échéance (connexion échouée). */
   private readonly retryAfter = new ExpiringMap<true>({ maxEntries: MAX_KNOWN_NODES });
+  /** Réponses attendues, par `requestId`, chacune avec son délai. */
+  private readonly replies = new DeferredMap<string, unknown>();
   private readonly pendingRequests = new Map<string, PendingRequest>();
   /**
    * Dernière signature de présence vérifiée par nœud, pour ne pas revérifier à chaque tour.
@@ -410,11 +411,7 @@ export class Plexus {
     this.scheduler.stop();
     for (const nodeId of [...this.connecting.keys()]) this.abortConnection(nodeId, "left");
     for (const peer of [...this.peers.values()]) peer.link.close();
-    for (const [requestId, pending] of this.pendingRequests) {
-      clearTimeout(pending.timer);
-      pending.reject(new PlexusStateError(`Node left before request ${requestId} completed`));
-    }
-    this.pendingRequests.clear();
+    this.replies.clear(new PlexusStateError("Node left before the request completed"));
     this.pacer?.clear(new PlexusStateError("Node left before the message could be sent"));
     for (const message of this.pending.clear()) {
       message.reject(new PlexusStateError("Node left before the message could be routed"));
@@ -503,32 +500,21 @@ export class Plexus {
     const requestId = crypto.randomUUID();
     const timeoutMs = options.timeout ?? this.config.requestTimeoutMs;
     const stamps = { to: options.to, type: options.type, requestId, ...dedup(options.dedupId) };
-    return new Promise<T>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.pendingRequests.delete(requestId);
-        reject(new PlexusTimeoutError(requestId, timeoutMs));
-      }, timeoutMs);
-      this.pendingRequests.set(requestId, {
-        to: options.to,
-        resolve: (body) => resolve(body as T),
-        reject,
-        timer,
-        sentAt: Date.now(),
-      });
-      // L'attente dans la file compte dans le délai de la requête.
-      this.pace(options.to)
-        .then(() => {
-          // Expirée pendant l'attente : rien à envoyer.
-          if (this.pendingRequests.has(requestId)) {
-            return this.emit(stamps, options.body, options.avoid);
-          }
-        })
-        .catch((error) => {
-          if (!this.pendingRequests.delete(requestId)) return;
-          clearTimeout(timer);
-          reject(error);
-        });
+    const reply = this.replies.create(requestId, {
+      timeoutMs,
+      timeout: () => new PlexusTimeoutError(requestId, timeoutMs),
     });
+    this.pendingRequests.set(requestId, { to: options.to, sentAt: Date.now() });
+    const forget = () => this.pendingRequests.delete(requestId);
+    reply.then(forget, forget);
+    // L'attente dans la file compte dans le délai de la requête.
+    this.pace(options.to)
+      .then(() => {
+        // Expirée pendant l'attente : rien à envoyer.
+        if (this.replies.has(requestId)) return this.emit(stamps, options.body, options.avoid);
+      })
+      .catch((error) => this.replies.reject(requestId, error));
+    return reply as Promise<T>;
   }
 
   // --- Lobby ---
@@ -1528,13 +1514,11 @@ export class Plexus {
     const pending = this.pendingRequests.get(requestId);
     // Seul le destinataire de la requête peut y répondre.
     if (!pending || pending.to !== stamps.from) return;
-    this.pendingRequests.delete(requestId);
-    clearTimeout(pending.timer);
     if (stamps.error) {
-      pending.reject(new PlexusRemoteError(requestId, body));
+      this.replies.reject(requestId, new PlexusRemoteError(requestId, body));
       return;
     }
-    pending.resolve(body);
+    this.replies.resolve(requestId, body);
     this.response$.next({
       requestId,
       stamps,
