@@ -207,7 +207,7 @@ await Plexus.connect(lobby, {
 
 // Surcharge là où le type est traité : prioritaire sur `rate.types`
 mesh.handle("search", search, { rate: { messages: 2, burst: 5 } });
-mesh.channel("cursor", Cursor).handle(onCursor, { rate: { messages: 60, burst: 120 } });
+mesh.channel(Cursor).handle(onCursor, { rate: { messages: 60, burst: 120 } });
 mesh.handle("audit", audit, { rate: { messages: 1, announce: false } });
 
 try {

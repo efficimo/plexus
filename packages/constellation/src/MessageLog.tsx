@@ -30,7 +30,7 @@ export function MessageLog({ mesh, maxEntries = 50, className }: MessageLogProps
         to: stamps.to,
       });
     const subscriptions = [
-      mesh.messages.subscribe(({ from, type }) =>
+      mesh.subscribe(({ from, type }) =>
         push({
           kind: "message",
           type,
