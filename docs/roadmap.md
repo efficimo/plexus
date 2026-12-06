@@ -57,3 +57,10 @@ avis `slowDown` et refus temporaire du voisin récidiviste.
 Conception : [messaging-api.md](./messaging-api.md). Quatre portées (maillage, pair, canal, canal
 d'un pair), contrats `defineChannel` qui typent message, requête et réponse. Découpée en trois
 PR : contrats et portée du type ; portées d'un pair ; handlers par pair.
+
+## Connexion par lien, sans lobby
+
+Conception : [link-join.md](./link-join.md). Le lobby, le maillage et un lien partagé à la main
+deviennent trois porteurs d'un même signal, traité par un seul automate de connexion : le lobby
+devient facultatif. Découpée en quatre PR : sessions et porteurs ; porteur maillage et lobby
+facultatif ; porteur applicatif (offre et réponse transportées par l'application) ; démo.
