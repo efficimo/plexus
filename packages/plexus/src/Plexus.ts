@@ -64,6 +64,7 @@ import {
   type AnnouncedLimits,
   AnnouncedLimitsSchema,
   ControlFrameSchema,
+  MAX_SLOW_DOWN_MS,
   PlexusEnvelopeSchema,
   PresenceEntrySchema,
   SignalMessageSchema,
@@ -149,8 +150,13 @@ interface LinkLimits {
 
 /** Type réservé : « quelles limites m'appliques-tu ? », posé par un émetteur dont la file attend. */
 export const LIMITS_REQUEST = "plexus:limits";
+/** Une récidive : `MAX_LINK_STRIKES` secondes de dépassement de la limite par lien dans la fenêtre. */
+const MAX_LINK_STRIKES = 3;
+const STRIKE_WINDOW_MS = 60_000;
 /** Durée de vie d'une réponse à `plexus:limits`. */
 const LIMITS_ANSWER_MS = 5 * 60_000;
+/** Sans réponse à `plexus:limits`, la question est reposée après ce délai. */
+const LIMITS_RETRY_MS = 30_000;
 
 /** Une requête reçue garde sa place parmi les requêtes en cours au plus ce temps. */
 const REQUEST_SLOT_MS = 60_000;
@@ -265,6 +271,12 @@ export class Plexus {
   private readonly askingLimits = new Set<string>();
   /** Dernier signalement de trames refusées, par voisin : un par seconde au plus. */
   private readonly linkReports = new Map<string, number>();
+  /** Fenêtres d'une seconde où ce voisin a dépassé sa limite par lien, sur la dernière minute. */
+  private readonly linkStrikes = new Map<string, number[]>();
+  /** Dernier `slowDown` envoyé, par voisin : un par seconde au plus. */
+  private readonly slowDowns = new Map<string, number>();
+  /** Voisins refusés en lien direct après une récidive, jusqu'à l'échéance de `banMs`. */
+  private readonly banned = new ExpiringMap<true>();
   private readonly fingerprints = new Fingerprints();
   /** Routes modifiées ou perdues depuis le dernier envoi incrémental aux voisins. */
   private readonly dirtyRoutes = new Set<string>();
@@ -606,7 +618,7 @@ export class Plexus {
       if (this.freeSlots() === 0) return;
       if (this.peers.has(id) || this.connecting.has(id)) continue;
       if (!(this.nodeId < id) || entry.freeSlots <= 0) continue;
-      if (this.retryAfter.has(id)) continue;
+      if (this.retryAfter.has(id) || this.banned.has(id)) continue;
       if (!(await this.accepts(candidateOf(id, entry.publicKey, entry.user)))) continue;
       // L'application a pu répondre de façon asynchrone : l'état a pu changer entre-temps.
       if (this.peers.has(id) || this.connecting.has(id) || this.freeSlots() === 0) continue;
@@ -676,7 +688,7 @@ export class Plexus {
     const { from, sessionId } = message;
     if (!message.sdp) return;
     const candidate = candidateOf(from, message.publicKey, message.fromUser);
-    if (!(await this.accepts(candidate))) {
+    if (this.banned.has(from) || !(await this.accepts(candidate))) {
       await this.lobby.signal(await this.signalTo(from, sessionId, "reject"));
       return;
     }
@@ -802,7 +814,7 @@ export class Plexus {
 
   private openLink(nodeId: string, sessionId: string, link: PeerLink): void {
     const pending = this.connecting.get(nodeId);
-    if (!this.joined || pending?.sessionId !== sessionId) {
+    if (!this.joined || pending?.sessionId !== sessionId || this.banned.has(nodeId)) {
       link.close();
       return;
     }
@@ -849,6 +861,8 @@ export class Plexus {
     this.peers.delete(nodeId);
     this.limiter?.forgetLink(nodeId);
     this.linkReports.delete(nodeId);
+    this.linkStrikes.delete(nodeId);
+    this.slowDowns.delete(nodeId);
     this.peerLost$.next({ nodeId, reason: "link closed" });
     this.routesLost(this.router.removeVia(nodeId));
     this.publishState();
@@ -1033,6 +1047,11 @@ export class Plexus {
   }
 
   private async receiveControl(from: string, frame: ControlFrame): Promise<void> {
+    if (frame.control === "slowDown") {
+      // Ce voisin me refuse : tout ce qui passe par lui attend, au lieu de se faire refuser.
+      this.pacer?.hold(`link:${from}`, frame.retryAfter);
+      return;
+    }
     if (frame.control === "limits") {
       const peer = this.peers.get(from);
       if (peer) {
@@ -1160,8 +1179,8 @@ export class Plexus {
         this.limitAnswers.set(to, { limits }, Date.now() + LIMITS_ANSWER_MS);
       })
       .catch(() => {
-        // Sans réponse, l'annonce publique suffit ; on ne redemande pas tout de suite.
-        this.limitAnswers.set(to, { limits: null }, Date.now() + LIMITS_ANSWER_MS);
+        // Sans réponse, l'annonce publique suffit ; on redemande un peu plus tard.
+        this.limitAnswers.set(to, { limits: null }, Date.now() + LIMITS_RETRY_MS);
       })
       .finally(() => this.askingLimits.delete(to));
   }
@@ -1357,7 +1376,7 @@ export class Plexus {
     if (!path) return this.reject(from, envelope, "badRoute");
     if (!this.seen.markIfNew(envelope.msgId, envelope.emitAt)) return;
     const refusal = this.admit(envelope);
-    if (refusal) return this.refuse(envelope, refusal);
+    if (refusal) return this.refuse(from, envelope, refusal);
 
     const { to } = envelope.stamps;
     if (to === this.nodeId || to === BROADCAST) await this.deliver(from, envelope, path);
@@ -1396,8 +1415,11 @@ export class Plexus {
   }
 
   /** Abandonne un message hors limite ; une requête reçoit `RATE_LIMITED`, tant que c'est raisonnable. */
-  private refuse(envelope: PlexusEnvelope, { retryAfter }: Refusal): void {
+  private refuse(via: string, envelope: PlexusEnvelope, { retryAfter }: Refusal): void {
     const { stamps } = envelope;
+    // Le voisin dépasse lui-même sa limite par origine : il est prévenu. Une origine lointaine ne
+    // l'est pas : son relais n'y peut rien.
+    if (stamps.from === via) this.slowDown(via, retryAfter);
     const request = stamps.to === this.nodeId && stamps.requestId && !stamps.replyTo;
     if (request && this.limiter?.mayRefuse(this.originOf(stamps.from))) {
       this.emit(
@@ -1409,14 +1431,46 @@ export class Plexus {
     this.drop(envelope, "rateLimited");
   }
 
+  /**
+   * Trame écartée par la limite par lien. Une fois par seconde au plus : signalée, et le voisin
+   * prévenu (`slowDown`). À la troisième seconde de dépassement en une minute, le lien est fermé et
+   * le voisin refusé en lien direct pendant `banMs`.
+   */
   private reportLinkLimit(nodeId: string): void {
     const now = Date.now();
     if (now - (this.linkReports.get(nodeId) ?? 0) < 1_000) return;
     this.linkReports.set(nodeId, now);
+    const strikes = (this.linkStrikes.get(nodeId) ?? []).filter(
+      (at) => now - at < STRIKE_WINDOW_MS,
+    );
+    strikes.push(now);
+    this.linkStrikes.set(nodeId, strikes);
+    const limits = this.limiter?.limits;
+    if (limits && strikes.length >= MAX_LINK_STRIKES) {
+      this.banned.set(nodeId, true, now + limits.banMs);
+      this.error$.next({
+        context: `rate limit ${nodeId}`,
+        error: new Error(
+          `${nodeId} kept exceeding this node's per-link rate limit: link closed, refused for ${limits.banMs} ms`,
+        ),
+      });
+      this.peers.get(nodeId)?.link.close();
+      return;
+    }
     this.error$.next({
       context: `rate limit ${nodeId}`,
       error: new Error(`Frames from ${nodeId} exceed this node's per-link rate limit`),
     });
+    this.slowDown(nodeId, this.limiter?.linkRetryAfter(nodeId) ?? 0);
+  }
+
+  /** Demande à un voisin direct de ralentir, une fois par seconde au plus. */
+  private slowDown(nodeId: string, retryAfter: number): void {
+    const now = Date.now();
+    if (!this.peers.has(nodeId) || now - (this.slowDowns.get(nodeId) ?? 0) < 1_000) return;
+    this.slowDowns.set(nodeId, now);
+    const pause = Math.min(MAX_SLOW_DOWN_MS, Math.max(0, Math.ceil(retryAfter)));
+    this.sendFrame(nodeId, { control: "slowDown", retryAfter: pause });
   }
 
   /** Nombre maximal de liens traversés : celui de l'émetteur, plafonné par le nôtre. */

@@ -21,6 +21,8 @@ export class SendPacer {
   private readonly buckets: BucketMap;
   private readonly lanes = new Map<string, Waiter[]>();
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
+  /** Seaux suspendus jusqu'à cette date (`slowDown` d'un voisin). */
+  private readonly holds = new Map<string, number>();
   private pending = 0;
 
   constructor(
@@ -54,6 +56,15 @@ export class SendPacer {
     });
   }
 
+  /**
+   * Suspend le seau `key` pendant `ms` : tout envoi qui en a besoin attend, sans dépasser
+   * `maxWaitMs`. Les files déjà en attente le voient à leur prochain essai.
+   */
+  hold(key: string, ms: number): void {
+    const until = this.now() + ms;
+    if ((this.holds.get(key) ?? 0) < until) this.holds.set(key, until);
+  }
+
   /** Rejette tout ce qui attend (le nœud quitte le maillage). */
   clear(error: Error): void {
     for (const timer of this.timers.values()) clearTimeout(timer);
@@ -62,6 +73,7 @@ export class SendPacer {
       for (const waiter of queue) waiter.reject(error);
     }
     this.lanes.clear();
+    this.holds.clear();
     this.pending = 0;
   }
 
@@ -70,13 +82,16 @@ export class SendPacer {
     const queue = this.lanes.get(lane);
     while (queue && queue.length > 0) {
       const head = queue[0];
-      const wanted = head.wanted().map(({ key, rate }) => ({
+      const asked = head.wanted();
+      const wanted = asked.map(({ key, rate }) => ({
         // Le débit fait partie de la clé : une limite annoncée qui change donne un seau neuf.
         key: `${key}|${rate.messages}|${rate.burst ?? ""}`,
         rate: margin(rate),
       }));
-      const wait = this.buckets.take(wanted);
-      if (wait !== undefined) this.onWait(lane);
+      const held = this.heldFor(asked.map(({ key }) => key));
+      const wait = held > 0 ? held : this.buckets.take(wanted);
+      // Une pause demandée par un voisin n'est pas une limite à préciser.
+      if (wait !== undefined && held === 0) this.onWait(lane);
       if (wait !== undefined && this.now() - head.since + wait <= this.queue.maxWaitMs) {
         // Pas d'`unref` : un envoi qui attend est du travail en cours. L'attente est bornée par
         // `maxWaitMs`, et `leave` vide la file.
@@ -92,6 +107,19 @@ export class SendPacer {
       else head.reject(new PlexusRateLimitError(wait));
     }
     this.lanes.delete(lane);
+  }
+
+  /** Attente imposée par une suspension en cours sur l'un de ces seaux, 0 sinon. */
+  private heldFor(keys: string[]): number {
+    const now = this.now();
+    let wait = 0;
+    for (const key of keys) {
+      const until = this.holds.get(key);
+      if (until === undefined) continue;
+      if (until <= now) this.holds.delete(key);
+      else wait = Math.max(wait, until - now);
+    }
+    return wait;
   }
 }
 

@@ -32,6 +32,11 @@ export interface RateLimits {
   /** Un relais laisse passer, pour chaque origine, `relayFactor × perOrigin.messages`. */
   relayFactor: number;
   /**
+   * Un voisin qui dépasse sa limite par lien trois fois en une minute voit le lien fermé, et son
+   * `nodeId` refusé en lien direct pendant ce délai.
+   */
+  banMs: number;
+  /**
    * File de l'émetteur : un envoi attend que les limites annoncées par ses pairs le laissent
    * partir ; au-delà de `maxPending` envois en attente ou de `maxWaitMs`, `PlexusRateLimitError`.
    */
@@ -95,6 +100,7 @@ export const RATE_PRESETS: Readonly<Record<RatePreset, Readonly<RateLimits>>> = 
     perOrigin: { messages: 50, broadcasts: 5, requests: 32 },
     strangers: { messages: 200 },
     strangerMs: 5 * MINUTE,
+    banMs: 10 * MINUTE,
     relayFactor: 4,
     queue: { maxPending: 1_000, maxWaitMs: 5_000 },
   },
@@ -104,6 +110,7 @@ export const RATE_PRESETS: Readonly<Record<RatePreset, Readonly<RateLimits>>> = 
     perOrigin: { messages: 20, broadcasts: 1, requests: 32 },
     strangers: { messages: 50 },
     strangerMs: 15 * MINUTE,
+    banMs: 60 * MINUTE,
     relayFactor: 4,
     queue: { maxPending: 1_000, maxWaitMs: 5_000 },
   },
@@ -113,6 +120,7 @@ export const RATE_PRESETS: Readonly<Record<RatePreset, Readonly<RateLimits>>> = 
     perOrigin: { messages: 300, broadcasts: 20, requests: 128 },
     strangers: { messages: 50 },
     strangerMs: 5 * MINUTE,
+    banMs: 10 * MINUTE,
     relayFactor: 4,
     queue: { maxPending: 1_000, maxWaitMs: 5_000 },
   },
@@ -122,6 +130,7 @@ export const RATE_PRESETS: Readonly<Record<RatePreset, Readonly<RateLimits>>> = 
     perOrigin: { messages: 200, broadcasts: 10, requests: 32 },
     strangers: { messages: 200 },
     strangerMs: 5 * MINUTE,
+    banMs: 10 * MINUTE,
     relayFactor: 4,
     queue: { maxPending: 1_000, maxWaitMs: 5_000 },
   },
@@ -328,6 +337,12 @@ export class RateLimiter {
     link.frames.take(1, now);
     link.bytes.take(bytes, now);
     return true;
+  }
+
+  /** Millisecondes avant que ce voisin puisse à nouveau envoyer une trame. */
+  linkRetryAfter(nodeId: string): number {
+    const link = this.links.get(nodeId);
+    return link ? link.frames.retryAfter(1, this.now()) : 0;
   }
 
   /** Remplace les limites déclarées par `handle`. Vrai si l'annonce change. */

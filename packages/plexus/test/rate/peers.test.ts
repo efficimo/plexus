@@ -193,7 +193,12 @@ describe("Surcharge par pair : dans le maillage", () => {
     const only = (...allowed: string[]): Partial<PlexusConfig> => ({
       acceptPeer: (peer) => allowed.includes(peer.nodeId),
     });
-    const a = await mesh.create("a", { identity: identities[0], ...only(bId) });
+    // Sous charge, la question `plexus:limits` peut dépasser les 500 ms des tests.
+    const a = await mesh.create("a", {
+      identity: identities[0],
+      ...only(bId),
+      requestTimeoutMs: 3_000,
+    });
     const b = await mesh.create("b", { identity: identities[1], ...only(aId, cId) });
     const c = await mesh.create("c", {
       identity: identities[2],
@@ -204,17 +209,18 @@ describe("Surcharge par pair : dans le maillage", () => {
     await Promise.all([a.join(), b.join(), c.join()]);
     await waitFor(() => routeTo(a, c)?.state === "routed" && routeTo(a, c)?.distance === 2, {
       label: "route A → C par B",
-      timeoutMs: 5_000,
+      timeoutMs: 10_000,
     });
     assert.equal(internals(a).router.get(cId)?.advert.limits?.perOrigin.messages, 10);
 
     const { drops, received } = receiver(c);
     const started = Date.now();
+    // À la limite publique (10 / s), 100 messages prendraient plus de 10 s.
     await Promise.all(
-      Array.from({ length: 60 }, (_, i) => a.send({ to: cId, type: "flot", body: i })),
+      Array.from({ length: 100 }, (_, i) => a.send({ to: cId, type: "flot", body: i })),
     );
-    await waitFor(() => received() === 60, { label: "tout reçu", timeoutMs: 5_000 });
-    assert.ok(Date.now() - started < 3_000, `60 messages en ${Date.now() - started} ms`);
+    await waitFor(() => received() === 100, { label: "tout reçu", timeoutMs: 15_000 });
+    assert.ok(Date.now() - started < 6_000, `100 messages en ${Date.now() - started} ms`);
     assert.deepEqual(drops, []);
     assert.equal(internals(a).limitAnswers.get(cId)?.limits?.perOrigin.messages, 1_000);
   });

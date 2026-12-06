@@ -14,6 +14,8 @@ export const MAX_METADATA_BYTES = 2_048;
 export const MAX_ROUTES_PER_FRAME = 1_024;
 /** Nombre maximal de types annoncés avec leur propre limite (`RouteAdvert.limits.types`). */
 export const MAX_ANNOUNCED_TYPES = 32;
+/** Plus longue pause qu'une trame `slowDown` peut demander. */
+export const MAX_SLOW_DOWN_MS = 60_000;
 
 const text = (max: number) => z.string().check(z.maxLength(max));
 const id = () => z.string().check(z.minLength(1), z.maxLength(128));
@@ -178,6 +180,11 @@ export const ControlFrameSchema = z.discriminatedUnion("control", [
   z.object({
     control: z.literal("withdraw"),
     nodeIds: z.array(id()).check(z.maxLength(MAX_ROUTES_PER_FRAME)),
+  }),
+  /** Tu dépasses ma limite : n'envoie plus rien par moi avant `retryAfter` millisecondes. */
+  z.object({
+    control: z.literal("slowDown"),
+    retryAfter: z.int().check(z.minimum(0), z.maximum(MAX_SLOW_DOWN_MS)),
   }),
   /** À l'ouverture du lien : ce que ce voisin accepte de moi, propre à ce lien. */
   z.object({

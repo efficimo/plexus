@@ -1,6 +1,6 @@
 # Limite de débit par pair
 
-> Conception. Les trois premières étapes du [découpage](#découpage-proposé) sont implémentées ;
+> Conception, entièrement implémentée (les quatre étapes du [découpage](#découpage-proposé)) ;
 > voir
 > [État de l'implémentation](#état-de-limplémentation). Voir aussi le
 > [modèle de menace](./threat-model.md) (Sybil, DoS) et la
@@ -307,11 +307,28 @@ précisions :
   est surchargé** : sinon, l'annonce publique dit déjà tout.
 - **`plexus:limits` est posé quand la file vers une destination lointaine attend**, une fois par
   destination et par 5 min, et seulement si la destination annonce des limites. Sans réponse,
-  l'annonce publique vaut pour 5 min. La réponse tait les types non annoncés. L'émetteur repart
+  l'annonce publique s'applique, et la question est reposée après 30 s. La réponse tait les types non annoncés. L'émetteur repart
   d'un seau plein à la nouvelle limite : la marge sous la limite (moitié de la rafale) absorbe
   l'écart.
 - **Une limite qui change donne un seau neuf** à l'arrivée aussi : le débit fait partie de la clé
   du seau.
+
+Livré (étape 4) : trame `slowDown`, file de l'émetteur suspendue, fermeture du lien et refus
+temporaire du voisin récidiviste (`banMs`). Écarts et précisions :
+
+- **Qui reçoit `slowDown`** : le voisin qui dépasse sa limite par lien, ou qui est lui-même
+  l'origine d'un message refusé par la limite par origine. Un message relayé d'une origine
+  lointaine est refusé sans avis : son relais n'y peut rien, et le prévenir le pénaliserait pour un
+  autre.
+- **`slowDown` porte `retryAfter`** (60 s au plus) ; l'émetteur suspend tout ce qui passe par ce
+  voisin pendant ce délai, sans dépasser `queue.maxWaitMs` : au-delà, l'envoi échoue localement
+  (`PlexusRateLimitError`).
+- **Une fenêtre de dépassement est une seconde** où au moins une trame a été écartée par la limite
+  par lien. Trois en une minute : le lien est fermé, le `nodeId` refusé pendant `banMs`, pour les
+  offres reçues comme pour celles qu'on émettrait ; une trace dans `diagnostics.errors`. La limite
+  par origine ne ferme jamais un lien : elle vise un utilisateur, pas le voisin qui relaie.
+- **Le refus est local et oublié au redémarrage** : il ne survit pas à la page, et n'est partagé
+  avec personne (voir « Ce que cela ne fait pas »).
 
 ## Découpage proposé
 
@@ -322,4 +339,4 @@ précisions :
    livré.
 3. Surcharges par type (`rate.types`, option de `handle`) et par pair (`rate.for`), annonce des
    types, trame `limits` propre au lien, `plexus:limits` — livré.
-4. Trame `slowDown`, fermeture du lien et refus temporaire du voisin récidiviste.
+4. Trame `slowDown`, fermeture du lien et refus temporaire du voisin récidiviste — livré.
