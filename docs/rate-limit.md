@@ -298,8 +298,12 @@ précisions :
 - **`rate.for` est synchrone**, appelé à la première rencontre : au premier message d'un
   utilisateur (le `nodeId` est alors celui de son nœud émetteur), et à l'ouverture de chaque lien
   direct (`direct: true`). Le résultat est gardé : par utilisateur (10 000 au plus) et par lien,
-  jusqu'à sa fermeture. **Une liste qui change ne s'applique pas aux pairs déjà rencontrés** tant
-  que le nœud ne redémarre pas, sauf pour la limite par lien, réévaluée à chaque nouveau lien.
+  jusqu'à sa fermeture. Quand la liste de l'application change, `mesh.refreshRates(userId?)`
+  (`Plexus.refreshRates`, par le gateway entre onglets) oublie ce résultat pour cet utilisateur,
+  ou pour tous : `rate.for` est rappelé à la prochaine rencontre, la limite par lien de ses
+  voisins directs est réglée sur-le-champ (seau neuf, plein) et ils reçoivent une nouvelle trame
+  `limits`. Un nœud lointain garde la réponse à `plexus:limits` jusqu'à son expiration (5 min) :
+  s'il envoie trop vite entre-temps, il se fait refuser comme tout émetteur.
 - **Un `rate.for` qui lève** ou rend un débit invalide laisse la base globale s'appliquer ; l'erreur
   est signalée dans `diagnostics.errors` (`rate.for <userId>`).
 - **Le trafic relayé d'un utilisateur surchargé** a droit à `relayFactor` × sa limite surchargée.

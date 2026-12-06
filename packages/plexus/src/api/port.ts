@@ -28,4 +28,6 @@ export type MeshPort = Pick<
 > & {
   /** Limites propres des types traités par ce nœud (`handle(…, { rate })`). Absent : ignorées. */
   setTypeRates?(rates: Record<string, TypeRate>): void;
+  /** Oublie les surcharges de `rate.for` (`Plexus.refreshRates`). Absent : sans effet. */
+  refreshRates?(userId?: string): void | Promise<void>;
 };

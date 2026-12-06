@@ -306,8 +306,8 @@ export class RateLimiter {
   private handlerRates: Record<string, TypeRate> = {};
   /** `rate.for`, par utilisateur (limites par origine) : `null` pour la base globale. */
   private readonly peerOrigins = new Map<string, PeerLimits | null>();
-  /** `rate.for`, par voisin direct (limite par lien). */
-  private readonly peerLinks = new Map<string, PeerLimits | null>();
+  /** `rate.for`, par voisin direct (limite par lien), avec l'utilisateur du voisin. */
+  private readonly peerLinks = new Map<string, { userId: string; limits: PeerLimits | null }>();
 
   constructor(
     readonly limits: RateLimits,
@@ -326,7 +326,7 @@ export class RateLimiter {
     const now = this.now();
     let link = this.links.get(nodeId);
     if (!link) {
-      const perLink = this.peerLinks.get(nodeId)?.perLink ?? this.limits.perLink;
+      const perLink = this.peerLinks.get(nodeId)?.limits?.perLink ?? this.limits.perLink;
       link = {
         frames: new TokenBucket(perLink.messages, burstOf(perLink), now),
         bytes: new TokenBucket(perLink.bytes, 2 * perLink.bytes, now),
@@ -393,9 +393,34 @@ export class RateLimiter {
   /** Ouverture d'un lien direct, avant sa première trame : `rate.for` règle sa limite par lien. */
   meetLink(nodeId: string, userId: string): RateLimits["perLink"] {
     if (!this.peerLinks.has(nodeId)) {
-      this.peerLinks.set(nodeId, this.override({ userId, nodeId, direct: true }));
+      this.peerLinks.set(nodeId, {
+        userId,
+        limits: this.override({ userId, nodeId, direct: true }),
+      });
     }
-    return this.peerLinks.get(nodeId)?.perLink ?? this.limits.perLink;
+    return this.peerLinks.get(nodeId)?.limits?.perLink ?? this.limits.perLink;
+  }
+
+  /**
+   * Oublie ce que `rate.for` a rendu pour `userId`, ou pour tous : la surcharge est recalculée à
+   * la prochaine rencontre. Les liens directs de ces utilisateurs reprennent leur limite par lien
+   * sur-le-champ (seau neuf, plein). Rend les voisins directs concernés, pour leur renvoyer la
+   * trame `limits`.
+   */
+  refresh(userId?: string): string[] {
+    if (userId === undefined) this.peerOrigins.clear();
+    else this.peerOrigins.delete(userId);
+    const nodeIds: string[] = [];
+    for (const [nodeId, link] of this.peerLinks) {
+      if (userId !== undefined && link.userId !== userId) continue;
+      this.peerLinks.set(nodeId, {
+        userId: link.userId,
+        limits: this.override({ userId: link.userId, nodeId, direct: true }),
+      });
+      this.links.delete(nodeId);
+      nodeIds.push(nodeId);
+    }
+    return nodeIds;
   }
 
   /**

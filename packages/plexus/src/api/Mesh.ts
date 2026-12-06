@@ -373,13 +373,22 @@ export class Mesh {
     );
   }
 
-  /** Quitte le maillage et libère les abonnements. */
   /** Oublie un utilisateur du carnet (`seen`), ou tout le carnet sans argument. */
   async forget(userId?: string): Promise<void> {
     this.seenBook.forget(userId);
     await this.seenSync?.forgotten();
   }
 
+  /**
+   * La liste de l'application a changé : `rate.for` est rappelé pour `userId`, ou pour tous, et
+   * les voisins directs concernés reçoivent leurs nouvelles limites. Entre onglets, l'appel passe
+   * par le gateway, qui porte le nœud.
+   */
+  async refreshRates(userId?: string): Promise<void> {
+    await this.port.refreshRates?.(userId);
+  }
+
+  /** Quitte le maillage et libère les abonnements. */
   async close(): Promise<void> {
     for (const subscription of this.subscriptions) subscription.unsubscribe();
     for (const { subscription } of [...this.handlers.values()]) subscription.unsubscribe();
