@@ -606,17 +606,21 @@ npm run build -w packages/constellation
 
 ## Publish
 
-Tags trigger the publish workflow automatically:
+Both packages are released together, at the same version, from GitHub Actions by pushing a tag
+`v<version>`: no npm token, with
+[provenance](https://docs.npmjs.com/generating-provenance-statements). The `package.json` files
+stay at `0.0.0`; the workflow takes the version from the tag, lints, type-checks, tests and
+builds, then publishes `@efficimo/plexus` and, only if that succeeded, `@efficimo/constellation`.
 
 ```bash
-# Publish @efficimo/plexus
-git tag plexus@0.1.0 && git push --tags
-
-# Publish @efficimo/constellation
-git tag constellation@0.1.0 && git push --tags
+git tag -s v0.1.0 -m "v0.1.0" && git push origin v0.1.0
 ```
 
-The `NPM_TOKEN` secret must be set in the repository's GitHub Actions settings.
+Each package must have this repository's `publish.yml` workflow declared as its **Trusted
+Publisher** on npmjs.com (package settings → Trusted publishing).
+
+Right after a release, the registry may list the new version a few minutes before it serves its
+tarball: wait for it before depending on that version elsewhere.
 
 ---
 
