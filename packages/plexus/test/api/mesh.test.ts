@@ -94,8 +94,8 @@ describe("Plexus.connect / Mesh", () => {
         alice.users
           .getValue()
           .find((u) => u.userId === user.nodeId)
-          ?.nodes.getValue().length === 2,
-      { label: "deux nœuds de bob" },
+          ?.nodes.getValue().length === 2 && laptop.me.user.nodes.getValue().length === 1,
+      { label: "deux nœuds de bob, vus d'alice et l'un de l'autre" },
     );
     assert.equal(laptop.me.user.userId, phone.me.user.userId);
     assert.deepEqual(
