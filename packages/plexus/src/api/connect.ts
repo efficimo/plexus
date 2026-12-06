@@ -9,6 +9,7 @@ import { MemoryIdentityStore } from "../identity/stores/MemoryIdentityStore.js";
 import { createPlexusUser, type PlexusUser, type UserMetadata } from "../identity/user.js";
 import type { Lobby } from "../lobby/Lobby.js";
 import { Plexus } from "../Plexus.js";
+import type { RateOptions } from "../rate/limits.js";
 import { browserTabs, type TabEnvironment } from "../tabs/environment.js";
 import { GatewayHost } from "../tabs/GatewayHost.js";
 import { SatellitePort } from "../tabs/SatellitePort.js";
@@ -60,7 +61,12 @@ export interface ConnectOptions {
   avoid?: string[];
   /** Un `PeerTransport`, ou les serveurs ICE du transport WebRTC par défaut. */
   transport?: PeerTransport | { iceServers?: RTCIceServer[] };
-  limits?: { maxDirect?: number; maxHops?: number };
+  /**
+   * `rate` : limites de débit par voisin direct et par utilisateur émetteur — un preset
+   * (`"balanced"` par défaut, `"strict"`, `"trusted"`, `"realtime"`), un preset surchargé champ par
+   * champ, ou `false`. Voir `docs/rate-limit.md`.
+   */
+  limits?: { maxDirect?: number; maxHops?: number; rate?: RateOptions };
   /**
    * `"gateway"` : les onglets du navigateur partagent un nœud, porté par l'un d'eux (Web Locks et
    * `BroadcastChannel` requis). `"independent"` : un nœud par onglet. Un `TabEnvironment`

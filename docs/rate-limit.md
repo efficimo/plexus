@@ -1,7 +1,9 @@
 # Limite de débit par pair
 
-> Conception, pas encore implémentée. Voir le [modèle de menace](./threat-model.md) (Sybil, DoS)
-> et la [proposition d'API](./api-proposal.md) (« Niveau 2 : régler »).
+> Conception. Les deux premières étapes du [découpage](#découpage-proposé) est implémentée ; voir
+> [État de l'implémentation](#état-de-limplémentation). Voir aussi le
+> [modèle de menace](./threat-model.md) (Sybil, DoS) et la
+> [proposition d'API](./api-proposal.md) (« Niveau 2 : régler »).
 
 ## Le problème
 
@@ -233,12 +235,46 @@ garde sa place jusqu'à sa réponse.
   de sa destination peut encore être freiné par la limite de relais (`relayFactor`). Les valeurs
   par défaut sont choisies pour que cela n'arrive pas en usage normal.
 
+## État de l'implémentation
+
+Livré (étape 1) : seaux par lien et par origine, à l'arrivée et aux relais, seau des étrangers,
+requêtes en cours, `rateLimited`, `RATE_LIMITED`, presets (`RATE_PRESETS`) et `rate: false`.
+Écarts et précisions :
+
+- **La rafale vaut deux fois le débit**, `broadcast` compris (`perOrigin.burst` ne vaut que pour
+  les messages adressés).
+- **Une trame refusée par la limite par lien n'apparaît pas dans `dropped`** : elle est écartée
+  avant d'être décodée, on n'en connaît ni l'émetteur ni le type. Elle est signalée dans
+  `diagnostics.errors` (`rate limit <nodeId>`), une fois par seconde et par voisin au plus.
+- **Une réponse à l'une de mes requêtes n'est pas comptée à l'arrivée** : son débit est celui de
+  mes propres requêtes. Elle l'est aux relais, comme tout trafic.
+- **Une requête dont le handler ne répond jamais** rend sa place après une minute.
+- **Pas encore de surcharge par pair** : en attendant `rate.for`, un utilisateur cesse d'être
+  étranger seulement par l'ancienneté d'un lien direct avec l'un de ses nœuds.
+
+Livré (étape 2) : limites par origine signées dans le `RouteAdvert` (messages, rafale, broadcasts),
+trame de contrôle `limits` à l'ouverture du lien (limite par lien et broadcasts), file de
+l'émetteur et `PlexusRateLimitError`. Écarts et précisions :
+
+- **Une file par destination** : une destination lente ne retarde pas les autres ; les `broadcast`
+  ont leur propre file, réglée sur les limites de chaque voisin.
+- **L'émetteur vise sous la limite annoncée** : 90 % du débit et la moitié de la rafale, car le
+  réseau et la boucle d'événements regroupent parfois des envois espacés.
+- **Seul le trafic de l'application passe par la file** : `send`, `broadcast` et `request`. Les
+  relais, les réponses et les trames de contrôle n'y passent pas ; la marge ci-dessus les absorbe
+  en usage normal.
+- **Les octets ne sont pas régulés à l'émission** : la taille n'est connue qu'après signature et
+  chiffrement. La limite en octets reste appliquée à l'arrivée.
+- **Une limite inconnue ne retarde rien** : tant que l'annonce ou la trame `limits` n'est pas
+  arrivée, l'envoi part sans attendre.
+
 ## Découpage proposé
 
 1. Seaux à jetons, limites par lien et par origine (`userId`) à l'arrivée et aux relais, seau des
    étrangers, `rateLimited`, `RATE_LIMITED`, presets et `balanced` actif par défaut,
-   `rate: false`.
-2. Annonce (`RouteAdvert`, trame `limits`) et file de l'émetteur, `PlexusRateLimitError`.
+   `rate: false` — livré.
+2. Annonce (`RouteAdvert`, trame `limits`) et file de l'émetteur, `PlexusRateLimitError` —
+   livré.
 3. Surcharges par type (`rate.types`, options de `handle` et `channel`) et par pair (`rate.for`),
    annonce des types, `plexus:limits`.
 4. Trame `slowDown`, fermeture du lien et refus temporaire du voisin récidiviste.
