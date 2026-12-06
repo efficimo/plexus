@@ -3,6 +3,7 @@ import { PlexusStateError } from "../errors.js";
 import { exportIdentityBackup, type IdentityBackup } from "../identity/backup.js";
 import type { UserMetadata } from "../identity/user.js";
 import type { ReadonlyObservable, ReadonlyObservableValue } from "../observable.js";
+import type { TabRole } from "../tabs/protocol.js";
 import type { MessageRoute, NodeEntry, PeerState, UserEntry } from "../types.js";
 import {
   type DeviceInvite,
@@ -98,6 +99,11 @@ export interface MyUser extends User {
 /** Ce nœud. */
 export interface Me extends MeshNode {
   readonly user: MyUser;
+  /**
+   * `gateway` si cet onglet porte le nœud du navigateur, `satellite` s'il passe par l'onglet qui
+   * le porte. Toujours `gateway` hors navigateur ou avec `tabs: "independent"`.
+   */
+  readonly role: ReadonlyObservableValue<TabRole>;
 }
 
 /** Options d'envoi par défaut, partagées par toutes les poignées d'un `Mesh`. */
@@ -268,10 +274,11 @@ export class Directory {
   constructor(
     readonly port: MeshPort,
     readonly defaults: HandleDefaults,
+    role: ReadonlyObservableValue<TabRole>,
     keyHolder?: KeyHolder,
   ) {
     this.myUser = new MyUserHandle(port.userId, port.user.profile.metadata, port, keyHolder);
-    this.me = { nodeId: port.nodeId, user: this.myUser };
+    this.me = { nodeId: port.nodeId, user: this.myUser, role };
     this.subscriptions = [
       port.nodes.subscribe(() => this.reconcile()),
       port.users.subscribe(() => this.reconcile()),

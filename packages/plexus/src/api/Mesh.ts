@@ -1,9 +1,10 @@
-import { Observable, type SubscriptionInterface } from "@efficimo/observable";
+import { Observable, ObservableValue, type SubscriptionInterface } from "@efficimo/observable";
 import { PlexusStateError } from "../errors.js";
 import type { PlexusIdentity } from "../identity/PlexusIdentity.js";
 import type { IdentityStoreMode } from "../identity/stores/detect.js";
 import type { ReadonlyObservable, ReadonlyObservableValue } from "../observable.js";
 import { Plexus } from "../Plexus.js";
+import type { TabLink, TabRole } from "../tabs/protocol.js";
 import type { Capacity, DropReason, MessageRoute, PlexusEnvelope, Stamps } from "../types.js";
 import { KeyHolder, RESERVED_PREFIX } from "./devices.js";
 import {
@@ -43,6 +44,18 @@ export interface MeshOptions {
   userIdentity?: PlexusIdentity;
   /** Nœuds à éviter par défaut pour chaque envoi. */
   avoid?: string[];
+  /** Renseigné par `Plexus.connect` quand les onglets du navigateur partagent un nœud. */
+  tabs?: TabLink;
+  /** Le `Plexus` de ce nœud, quand `port` n'en est pas un mais l'enveloppe (gateway). */
+  plexus?: Plexus;
+}
+
+export interface HandleOptions {
+  /**
+   * Cet onglet doit être le seul du navigateur à traiter ce type : `handle` lève si un autre
+   * onglet le traite déjà, et les autres onglets ne pourront plus le déclarer.
+   */
+  exclusive?: boolean;
 }
 
 /** Flux de diagnostic : utiles pour comprendre, inutiles pour faire fonctionner l'application. */
@@ -84,6 +97,8 @@ export class Mesh {
   private readonly subscriptions: SubscriptionInterface[];
   private readonly avoid: string[];
   private readonly keyHolder?: KeyHolder;
+  private readonly tabs?: TabLink;
+  private readonly local?: Plexus;
 
   constructor(
     /** Le nœud sous la façade : routes détaillées (`nodes`), requêtes et réponses brutes… */
@@ -92,8 +107,16 @@ export class Mesh {
   ) {
     this.avoid = options.avoid ?? [];
     this.storage = options.storage ?? { user: "provided", node: "provided" };
-    this.keyHolder = options.userIdentity && new KeyHolder(options.userIdentity, port);
-    this.directory = new Directory(port, { avoid: this.avoid }, this.keyHolder);
+    this.tabs = options.tabs;
+    this.local = options.plexus;
+    const tabs = options.tabs;
+    this.keyHolder =
+      options.userIdentity &&
+      new KeyHolder(options.userIdentity, port, (secret, expiresAt) =>
+        tabs?.claimInvite(secret, expiresAt),
+      );
+    const role = tabs?.role ?? new ObservableValue<TabRole>("gateway");
+    this.directory = new Directory(port, { avoid: this.avoid }, role, this.keyHolder);
     this.peers = this.directory.peers$;
     this.users = this.directory.users$;
     this.me = this.directory.me;
@@ -138,8 +161,9 @@ export class Mesh {
 
   /** Le `Plexus` sous la façade ; `PlexusStateError` si le nœud n'en est pas un. */
   get plexus(): Plexus {
+    if (this.local) return this.local;
     if (!(this.port instanceof Plexus)) {
-      throw new PlexusStateError("This mesh is not backed by a local Plexus node");
+      throw new PlexusStateError("This tab does not hold the node: it goes through another tab");
     }
     return this.port;
   }
@@ -186,11 +210,13 @@ export class Mesh {
 
   /**
    * Répond aux requêtes de type `type`. Un seul handler par type ; une requête sans handler
-   * échoue aussitôt côté appelant (`PlexusRemoteError`, `{ error: "NO_HANDLER" }`).
+   * échoue aussitôt côté appelant (`PlexusRemoteError`, `{ error: "NO_HANDLER" }`). Entre
+   * onglets d'un navigateur, la requête va au plus ancien onglet qui traite ce type.
    */
   handle<T = unknown, R = unknown>(
     type: string,
     handler: RequestHandler<T, R>,
+    options: HandleOptions = {},
   ): SubscriptionInterface {
     if (type.startsWith(RESERVED_PREFIX)) {
       throw new PlexusStateError(`"${RESERVED_PREFIX}" types are reserved`);
@@ -198,10 +224,13 @@ export class Mesh {
     if (this.handlers.has(type)) {
       throw new PlexusStateError(`A handler is already registered for "${type}"`);
     }
+    const declared = this.tabs?.register(type, { exclusive: options.exclusive ?? false });
     this.handlers.set(type, handler as RequestHandler);
     return {
       unsubscribe: () => {
-        if (this.handlers.get(type) === handler) this.handlers.delete(type);
+        if (this.handlers.get(type) !== handler) return;
+        this.handlers.delete(type);
+        declared?.unsubscribe();
       },
     };
   }
@@ -265,8 +294,15 @@ export class Channel<T = unknown> {
   }
 
   /** Répond aux requêtes de ce canal ; un corps invalide fait échouer la requête. */
-  handle<R = unknown>(handler: RequestHandler<T, R>): SubscriptionInterface {
-    return this.mesh.handle(this.name, async (request) => handler(await this.parse(request)));
+  handle<R = unknown>(
+    handler: RequestHandler<T, R>,
+    options?: HandleOptions,
+  ): SubscriptionInterface {
+    return this.mesh.handle(
+      this.name,
+      async (request) => handler(await this.parse(request)),
+      options,
+    );
   }
 
   private async parse(message: Message): Promise<Message<T>> {

@@ -61,7 +61,7 @@ export default function App() {
       restore = { backup: JSON.parse(await importFile.text()), passphrase };
     }
     const remembered = storedName();
-    // Clé utilisateur partagée par les onglets du navigateur, clé de nœud propre à l'onglet.
+    // Clé utilisateur et nœud partagés par les onglets du navigateur (un onglet porte le nœud).
     const m = await Plexus.connect(createLocalLobby(), {
       profile: remembered ? { name: remembered } : {},
       identity: { namespace: namespaceFromUrl(), passphrase: passphrase || undefined },
@@ -155,7 +155,10 @@ export default function App() {
           Utilisateur <code>{mesh.me.user.userId}</code> — stockage :{" "}
           {MODE_LABELS[mesh.storage.user]} — {mesh.me.user.holdsKey ? "clé détenue" : "clé absente"}
           <br />
-          Nœud de cet onglet <code>{mesh.me.nodeId}</code>
+          Nœud du navigateur <code>{mesh.me.nodeId}</code> —{" "}
+          {mesh.me.role.getValue() === "gateway"
+            ? "porté par cet onglet"
+            : "porté par un autre onglet, cet onglet passe par lui"}
         </p>
         <p>
           <label>

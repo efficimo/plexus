@@ -276,8 +276,9 @@ un `nodeId`, un jeu de connexions WebRTC. Un onglet porte le nœud (le **gateway
   et envoie pour lui. `mesh.me.role` (`"gateway"` ou `"satellite"`) n'est là que pour qui veut le
   savoir.
 - **Livraison entre onglets : par canal.** Chaque onglet déclare au gateway les types qu'il
-  écoute (`messages`, `channel(…).messages`) et ceux qu'il traite (`handle`) :
-  - un message reçu va aux onglets qui écoutent son type ;
+  traite (`handle`) :
+  - un message reçu va à tous les onglets (un seul envoi sur `BroadcastChannel`) ; chacun ne le
+    remet qu'à ses abonnés, donc un canal ouvert dans un seul onglet n'est lu que là ;
   - une réponse va au **seul onglet** qui a fait la requête ;
   - une requête reçue est traitée par **un seul onglet** : le plus ancien qui a un `handle` pour
     ce type. Sans handler dans aucun onglet, elle échoue aussitôt côté appelant (`NO_HANDLER`).
@@ -415,9 +416,10 @@ montre que nos interfaces (`subscribe`, `getValue`), l'application n'a pas à l'
 6. Appareils : `inviteDevice` / `connect({ invite })`, `exportBackup` / `connect({ restore })`,
    `setProfile` relayé par un appareil qui détient la clé utilisateur.
 7. Gateway par navigateur, en trois PR :
-   1. `MeshPort` : la façade et Constellation ne voient plus le nœud que par lui (`mesh.port`) ;
+   1. `MeshPort` : la façade et Constellation ne voient plus le nœud que par lui (`mesh.port`) —
+      livré ;
    2. élection, gateway et satellites, registre des canaux par onglet, clé de nœud par
-      navigateur, `me.role`, `tabs: "independent"` ;
+      navigateur, `me.role`, `tabs: "independent"` — livré ;
    3. passation, requêtes en vol qui échouent explicitement, `visibilitychange`, démo.
 
 Les étapes 1 à 5 ont été livrées ensemble, la 6 à part ; la 7 est testée avec plusieurs onglets
@@ -431,7 +433,19 @@ simulés dans un même processus.
   `new Mesh(plexus, { userIdentity })` donne les poignées à qui construit son nœud à la main. Les
   flux bas niveau (`nodes`, `onMessageReceived`, `onRequest`…) restent sur `Plexus`, non dépréciés.
 - **Pas de `Symbol.asyncDispose`** : la cible `ES2022` ne le déclare pas. `close()` seulement.
-- **Pas de `mesh.me.role`** : il n'a de sens qu'avec le gateway (étape 7).
+- **`mesh.me.role`** vaut toujours `"gateway"` hors gateway (`tabs: "independent"`, Node) : l'onglet
+  porte alors son propre nœud.
+- **Gateway par défaut seulement si `connect` garde la clé de nœud** : avec `identity.node` ou
+  `store: "memory"`, chaque appel reste un nœud (tests, applications qui gèrent leurs clés).
+  `tabs: MemoryTabs` simule un navigateur dans un processus.
+- **Un satellite ne crée jamais de clé utilisateur** : il relit celle que le gateway a rangée.
+  Sans elle (`store: "memory"`, clé fournie au seul gateway), il signe son profil par un autre
+  appareil de l'utilisateur, pas par le gateway. Une invitation ou une restauration dans un
+  satellite est refusée : le navigateur a déjà son nœud et son utilisateur.
+- **Invitation créée dans un satellite** : le gateway retient son secret et lui remet sa
+  présentation ; les autres requêtes `plexus:*` vont au gateway.
+- **Jusqu'à la passation** (PR suivante), la fermeture de l'onglet qui porte le nœud laisse les
+  autres sans nœud ; l'onglet ouvert ensuite le reprend, avec le même `nodeId`.
 - **`exportBackup` et `connect({ restore })`** sont arrivés à l'étape 2, avant le reste de
   l'étape 6 : la démo en avait besoin pour garder sa sauvegarde.
 - **Invitation : un jeton, pas un lien.** `inviteDevice` retourne `{ token, expiresAt }` ;

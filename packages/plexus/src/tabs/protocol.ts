@@ -1,0 +1,127 @@
+import type { SubscriptionInterface } from "@efficimo/observable";
+import {
+  PlexusIdentityError,
+  PlexusInviteError,
+  PlexusNoRouteError,
+  PlexusRemoteError,
+  PlexusStateError,
+  PlexusTimeoutError,
+} from "../errors.js";
+import type { PlexusUser, UserSummary } from "../identity/user.js";
+import type { ReadonlyObservableValue } from "../observable.js";
+import type { Capacity, MessageRoute, NodeEntry, Stamps, UserEntry } from "../types.js";
+
+/** Rôle d'un onglet : il porte le nœud du navigateur (`gateway`), ou passe par lui. */
+export type TabRole = "gateway" | "satellite";
+
+/** Ce que la façade d'un onglet dit au gateway, et apprend de lui. */
+export interface TabLink {
+  readonly role: ReadonlyObservableValue<TabRole>;
+  /**
+   * Déclare que cet onglet traite les requêtes `type`. Lève `PlexusStateError` si un autre onglet
+   * le traite déjà et que l'un des deux le veut seul (`exclusive`).
+   */
+  register(type: string, options: { exclusive: boolean }): SubscriptionInterface;
+  /** Une invitation créée dans cet onglet : sa présentation lui sera remise. */
+  claimInvite(secret: string, expiresAt: number): void;
+}
+
+/** Erreur passée d'un onglet à l'autre (le clonage perd les classes). */
+export interface WireError {
+  name: string;
+  message: string;
+  requestId?: string;
+  payload?: unknown;
+  nodeId?: string;
+}
+
+export function toWireError(error: unknown): WireError {
+  if (!(error instanceof Error)) return { name: "Error", message: String(error) };
+  const { requestId, payload, nodeId } = error as Partial<WireError>;
+  return { name: error.name, message: error.message, requestId, payload, nodeId };
+}
+
+export function fromWireError(wire: WireError): Error {
+  let error: Error;
+  switch (wire.name) {
+    case "PlexusRemoteError":
+      error = new PlexusRemoteError(wire.requestId ?? "", wire.payload);
+      break;
+    case "PlexusTimeoutError":
+      error = new PlexusTimeoutError(wire.requestId ?? "", 0);
+      break;
+    case "PlexusNoRouteError":
+      error = new PlexusNoRouteError(wire.nodeId ?? "");
+      break;
+    case "PlexusStateError":
+      error = new PlexusStateError(wire.message);
+      break;
+    case "PlexusIdentityError":
+      error = new PlexusIdentityError(wire.message);
+      break;
+    case "PlexusInviteError":
+      error = new PlexusInviteError(wire.message);
+      break;
+    default:
+      error = new Error(wire.message);
+      error.name = wire.name;
+  }
+  error.message = wire.message;
+  return error;
+}
+
+/**
+ * Onglets qui traitent chaque type, du plus ancien au plus récent ; `exclusive` si l'un d'eux le
+ * veut seul.
+ */
+export type HandlerRegistry = Record<string, { tabs: string[]; exclusive: boolean }>;
+
+/** Instantané du nœud, envoyé à un satellite qui arrive. */
+export interface NodeSnapshot {
+  nodeId: string;
+  user: PlexusUser;
+  nodes: Record<string, NodeEntry>;
+  users: Record<string, UserEntry>;
+  capacity: Capacity;
+  /** Où le gateway garde ses clés (`StorageModes`). */
+  storage: { user: string; node: string };
+  handlers: HandlerRegistry;
+}
+
+export interface RequestEvent {
+  stamps: Stamps;
+  body: unknown;
+  user?: UserSummary;
+  route: MessageRoute;
+}
+
+export type Operation = "send" | "broadcast" | "request" | "updateProfile";
+
+/** Satellite → gateway. */
+export type SatelliteFrame =
+  | { kind: "hello"; from: string; startedAt: number }
+  | { kind: "handlers"; from: string; types: { type: string; exclusive: boolean }[] }
+  | { kind: "invite"; from: string; secret: string; expiresAt: number }
+  | { kind: "op"; from: string; id: string; op: Operation; args: unknown }
+  | { kind: "reply"; from: string; id: string; ok: boolean; body: unknown }
+  | { kind: "bye"; from: string };
+
+/** Gateway → satellites (`to` : un seul onglet). */
+export type GatewayFrame =
+  | { kind: "state"; to: string; snapshot: NodeSnapshot }
+  | { kind: "nodes"; value: Record<string, NodeEntry> }
+  | { kind: "users"; value: Record<string, UserEntry> }
+  | { kind: "capacity"; value: Capacity }
+  | { kind: "user"; value: PlexusUser }
+  | { kind: "handlers"; value: HandlerRegistry }
+  | { kind: "event"; name: EventName; payload: unknown }
+  | { kind: "request"; to: string; id: string; event: RequestEvent }
+  | { kind: "result"; to: string; id: string; ok: true; value: unknown }
+  | { kind: "result"; to: string; id: string; ok: false; error: WireError }
+  | { kind: "refused"; to: string; type: string; reason: string };
+
+export type EventName = "message" | "response" | "dropped" | "violation" | "error";
+
+export function isFrame<T extends { kind: string }>(value: unknown): value is T {
+  return typeof (value as { kind?: unknown } | null)?.kind === "string";
+}

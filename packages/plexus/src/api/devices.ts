@@ -134,6 +134,8 @@ export class KeyHolder {
   constructor(
     readonly identity: PlexusIdentity,
     private readonly port: MeshPort,
+    /** Appelé à chaque invitation créée : sa présentation doit revenir à cet onglet. */
+    private readonly onInvite?: (secret: string, expiresAt: number) => void,
   ) {}
 
   createInvite(options: InviteOptions = {}): DeviceInvite {
@@ -142,6 +144,7 @@ export class KeyHolder {
     const inviteSecret = randomSecret();
     this.prune();
     this.invites.set(inviteSecret, { expiresAt, options });
+    this.onInvite?.(inviteSecret, expiresAt);
     const token = encodeInvite({
       v: 1,
       nodeId: this.port.nodeId,
