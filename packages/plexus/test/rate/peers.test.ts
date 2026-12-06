@@ -193,11 +193,13 @@ describe("Surcharge par pair : dans le maillage", () => {
     const only = (...allowed: string[]): Partial<PlexusConfig> => ({
       acceptPeer: (peer) => allowed.includes(peer.nodeId),
     });
-    // Sous charge, la question `plexus:limits` peut dépasser les 500 ms des tests.
+    // Sous charge, la question `plexus:limits` peut dépasser les 500 ms des tests, et la réponse
+    // tarder assez pour que la fin de la file dépasse les 5 s d'attente par défaut.
     const a = await mesh.create("a", {
       identity: identities[0],
       ...only(bId),
       requestTimeoutMs: 3_000,
+      rate: { queue: { maxWaitMs: 15_000 } },
     });
     const b = await mesh.create("b", { identity: identities[1], ...only(aId, cId) });
     const c = await mesh.create("c", {
@@ -220,7 +222,8 @@ describe("Surcharge par pair : dans le maillage", () => {
       Array.from({ length: 100 }, (_, i) => a.send({ to: cId, type: "flot", body: i })),
     );
     await waitFor(() => received() === 100, { label: "tout reçu", timeoutMs: 15_000 });
-    assert.ok(Date.now() - started < 6_000, `100 messages en ${Date.now() - started} ms`);
+    // Sans la réponse, il faudrait au moins 10 s.
+    assert.ok(Date.now() - started < 8_000, `100 messages en ${Date.now() - started} ms`);
     assert.deepEqual(drops, []);
     assert.equal(internals(a).limitAnswers.get(cId)?.limits?.perOrigin.messages, 1_000);
   });

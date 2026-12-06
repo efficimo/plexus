@@ -427,6 +427,17 @@ export class Plexus {
     this.advertise().catch((error) => this.error$.next({ context: "advertise", error }));
   }
 
+  /**
+   * Oublie ce que `rate.for` a rendu pour `userId`, ou pour tous : à appeler quand la liste de
+   * l'application change. La surcharge est recalculée à la prochaine rencontre ; les voisins
+   * directs concernés reçoivent aussitôt leur nouvelle trame `limits`. Un nœud lointain qui m'a
+   * demandé mes limites (`plexus:limits`) garde sa réponse jusqu'à son expiration (5 min).
+   */
+  refreshRates(userId?: string): void {
+    if (!this.limiter) return;
+    for (const nodeId of this.limiter.refresh(userId)) this.sendLimits(nodeId);
+  }
+
   get isJoined(): boolean {
     return this.joined;
   }
@@ -1027,22 +1038,28 @@ export class Plexus {
     // Un numéro neuf, pour qu'un voisin qui nous avait perdus nous reprenne aussitôt.
     const advert = await this.nextAdvert();
     if (!this.peers.has(nodeId)) return;
-    const peer = this.peers.get(nodeId);
-    if (this.limiter && peer) {
-      // Avant les routes : le voisin règle son débit vers moi avant d'envoyer. Les limites sont
-      // celles de ce lien et de son utilisateur, surcharge comprise : la trame lui est propre.
-      const userId = peer.user.certificate.userId;
-      const origin = this.limiter.limitsFor(userId, { nodeId, direct: true });
-      this.sendFrame(nodeId, {
-        control: "limits",
-        perLink: this.limiter.meetLink(nodeId, userId),
-        broadcasts: { messages: origin.perOrigin.broadcasts },
-        ...(this.limiter.overridden(userId) && { origin }),
-      });
-    }
+    // Avant les routes : le voisin règle son débit vers moi avant d'envoyer.
+    this.sendLimits(nodeId);
     this.sendFrame(nodeId, {
       control: "routes",
       offers: [{ advert, distance: 0 }, ...this.router.exportFor(nodeId)],
+    });
+  }
+
+  /**
+   * Trame `limits` vers un voisin direct : les limites de ce lien et de son utilisateur, surcharge
+   * comprise. Elle lui est propre ; sans surcharge, elle ne porte pas `origin`.
+   */
+  private sendLimits(nodeId: string): void {
+    const peer = this.peers.get(nodeId);
+    if (!this.limiter || !peer) return;
+    const userId = peer.user.certificate.userId;
+    const origin = this.limiter.limitsFor(userId, { nodeId, direct: true });
+    this.sendFrame(nodeId, {
+      control: "limits",
+      perLink: this.limiter.meetLink(nodeId, userId),
+      broadcasts: { messages: origin.perOrigin.broadcasts },
+      ...(this.limiter.overridden(userId) && { origin }),
     });
   }
 
