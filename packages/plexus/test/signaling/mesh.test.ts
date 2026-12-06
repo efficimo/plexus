@@ -6,7 +6,7 @@ import { MultiLobby } from "../../src/lobby/MultiLobby.js";
 import { Plexus, SIGNAL_MESSAGE } from "../../src/Plexus.js";
 import { MemoryNetwork, MemoryTransport } from "../../src/transport/MemoryTransport.js";
 import type { PlexusConfig } from "../../src/types.js";
-import { connectedIds, memoryMesh, routeTo, waitFor } from "../helpers.js";
+import { connectedIds, crash, memoryMesh, routeTo, waitFor } from "../helpers.js";
 
 const intervals = { announceIntervalMs: 50, discoveryIntervalMs: 20, signalPollIntervalMs: 10 };
 
@@ -103,6 +103,38 @@ describe("Sans lobby", () => {
       assert.equal(mesh.me.nodeId, node.nodeId);
     } finally {
       await mesh.close();
+    }
+  });
+});
+
+describe("Réponse d'une autre instance", () => {
+  it("le lien ouvert par la réponse d'une instance redémarrée prend son utilisateur", async () => {
+    const w = memoryMesh();
+    try {
+      // a doit avoir le plus petit nodeId : c'est lui qui propose le lien.
+      let a: Plexus;
+      let identity: PlexusIdentity;
+      do {
+        identity = await PlexusIdentity.generate();
+        a = await w.create("a");
+      } while (!(a.nodeId < identity.nodeId));
+      // Première instance de b : sa présence reste dans le lobby, mais elle ne relève plus rien.
+      const b1 = await w.create("b1", { identity });
+      await b1.join();
+      crash(b1);
+      const offered = new Promise<void>((resolve) =>
+        a.onPeerConnecting.subscribe(({ nodeId }) => nodeId === identity.nodeId && resolve()),
+      );
+      await a.join();
+      await offered;
+      // Seconde instance, sous un autre utilisateur : elle relève l'offre faite à la première.
+      const user = await PlexusIdentity.generate();
+      const b2 = await w.create("b2", { identity, userIdentity: user });
+      await b2.join();
+      await waitFor(() => routeTo(a, b2)?.state === "connected", { label: "lien a — b2" });
+      assert.equal(routeTo(a, b2)?.userId, user.nodeId);
+    } finally {
+      await w.teardown();
     }
   });
 });

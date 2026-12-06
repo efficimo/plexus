@@ -877,10 +877,22 @@ export class Plexus {
   private async handleAnswer(message: SignalMessage): Promise<void> {
     const session = this.sessions.offer(message.sessionId);
     if (!session?.offer || session.remote?.nodeId !== message.from || !message.sdp) return;
+    const { remote, offer } = session;
+    // Une autre instance du nœud a pu relever l'offre (redémarrage, inscription d'un appareil),
+    // sous un autre utilisateur que celui de sa présence : l'application en décide à nouveau.
+    if (message.fromUser.certificate.userId !== remote.user.certificate.userId) {
+      const candidate = candidateOf(message.from, message.publicKey, message.fromUser);
+      if (!(await this.accepts(candidate))) {
+        this.failSession(session, new Error("rejected"));
+        return;
+      }
+      if (!this.sessions.has(session)) return;
+    }
     // Signée par le pair : elle fait foi, même si sa présence disait autre chose.
-    session.remote.instanceId = message.fromInstanceId;
+    remote.instanceId = message.fromInstanceId;
+    remote.user = message.fromUser;
     try {
-      this.openLink(session, await session.offer.complete(message.sdp, message.from));
+      this.openLink(session, await offer.complete(message.sdp, message.from));
     } catch (error) {
       this.failSession(session, error);
     }
