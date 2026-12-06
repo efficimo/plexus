@@ -39,6 +39,8 @@ export const AnnouncedLimitsSchema = z.object({
   ),
 });
 
+export type AnnouncedLimits = z.infer<typeof AnnouncedLimitsSchema>;
+
 function metadataSize(metadata: Record<string, unknown>): number {
   return new TextEncoder().encode(JSON.stringify(metadata)).byteLength;
 }
@@ -182,6 +184,8 @@ export const ControlFrameSchema = z.discriminatedUnion("control", [
     control: z.literal("limits"),
     perLink: z.object({ messages: rate(), burst: z.optional(rate()), bytes: rate() }),
     broadcasts: AnnouncedRateSchema,
+    /** Mes limites par origine pour ton utilisateur, quand je lui accorde une surcharge. */
+    origin: z.optional(AnnouncedLimitsSchema),
   }),
 ]);
 

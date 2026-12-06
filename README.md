@@ -100,8 +100,7 @@ each one reaches the opposite node through a relay (`relayé`, `via …`).
 | Signed end-to-end acknowledgements, neighbour reputation (black-hole defence)              | ⏳ planned |
 | Rate limits per direct neighbour and per sending user, presets, Sybil bucket               | ✅         |
 | Announced limits and sending queue: an honest sender is never refused                      | ✅         |
-| Per-type rate overrides, announced and followed by senders                                 | ✅         |
-| Per-peer rate overrides                                                                    | ⏳ planned |
+| Per-type and per-peer rate overrides, followed by senders                                  | ✅         |
 | One node per browser, shared by its tabs (Web Locks election)                              | ✅         |
 | Gateway handover when the tab holding the node closes                                      | ✅         |
 | Message errors per stream: `subscribe(…).catch(…).finally(…)`                              | ✅         |
@@ -342,8 +341,32 @@ mesh.handle("upload", onUpload, { rate: { messages: 1, burst: 2 } });
 mesh.handle("audit", onAudit, { rate: { messages: 1, announce: false } }); // not announced
 ```
 
-Between the tabs of a browser, the limit of the oldest tab handling the type applies. Per-peer
-overrides are designed in [`docs/rate-limit.md`](docs/rate-limit.md) and come next.
+Between the tabs of a browser, the limit of the oldest tab handling the type applies.
+
+`rate.for` overrides the limits for one peer: it receives `{ userId, nodeId, direct }` and returns
+a preset, a configuration (`perLink`, `perOrigin`, `types`), or nothing to keep the global base.
+It is called once per user and once per direct link, then kept. An overridden user is never a
+stranger.
+
+```typescript
+await Plexus.connect(lobby, {
+  limits: {
+    rate: {
+      preset: "strict",
+      for: ({ userId, nodeId, direct }) => {
+        if (team.has(userId)) return "trusted";
+        if (direct && relays.has(nodeId)) return { perLink: { messages: 2_000 } };
+        return undefined;
+      },
+    },
+  },
+});
+```
+
+The route advert stays the same for everybody, so the mesh does not learn who is favoured. A
+direct neighbour learns its own limits from the `limits` frame of its link; a distant sender whose
+queue starts waiting asks the destination (`plexus:limits`, answered end-to-end encrypted, kept
+5 minutes). Details in [`docs/rate-limit.md`](docs/rate-limit.md).
 
 #### Nodes to avoid, accountable relays
 

@@ -61,6 +61,8 @@ import type {
   UserEntry,
 } from "./types.js";
 import {
+  type AnnouncedLimits,
+  AnnouncedLimitsSchema,
   ControlFrameSchema,
   PlexusEnvelopeSchema,
   PresenceEntrySchema,
@@ -141,7 +143,14 @@ interface Peer {
 interface LinkLimits {
   perLink: Rate;
   broadcasts: Rate;
+  /** Ses limites par origine pour mon utilisateur, quand il m'accorde une surcharge. */
+  origin?: AnnouncedLimits;
 }
+
+/** Type réservé : « quelles limites m'appliques-tu ? », posé par un émetteur dont la file attend. */
+export const LIMITS_REQUEST = "plexus:limits";
+/** Durée de vie d'une réponse à `plexus:limits`. */
+const LIMITS_ANSWER_MS = 5 * 60_000;
 
 /** Une requête reçue garde sa place parmi les requêtes en cours au plus ce temps. */
 const REQUEST_SLOT_MS = 60_000;
@@ -250,6 +259,10 @@ export class Plexus {
   private readonly limiter?: RateLimiter;
   /** File de l'émetteur, réglée sur les limites annoncées par les pairs. */
   private readonly pacer?: SendPacer;
+  /** Réponses à `plexus:limits`, par destination (`null` : sa limite publique s'applique). */
+  private readonly limitAnswers = new ExpiringMap<{ limits: AnnouncedLimits | null }>();
+  /** Destinations à qui `plexus:limits` est en cours de demande. */
+  private readonly askingLimits = new Set<string>();
   /** Dernier signalement de trames refusées, par voisin : un par seconde au plus. */
   private readonly linkReports = new Map<string, number>();
   private readonly fingerprints = new Fingerprints();
@@ -325,8 +338,10 @@ export class Plexus {
     this.onUserChange = config.onUserChange;
     const rate = resolveRate(config.rate);
     if (rate) {
-      this.limiter = new RateLimiter(rate);
-      this.pacer = new SendPacer(rate.queue);
+      this.limiter = new RateLimiter(rate, Date.now, (peer, error) =>
+        this.error$.next({ context: `rate.for ${peer.userId}`, error }),
+      );
+      this.pacer = new SendPacer(rate.queue, (lane) => this.paceWaiting(lane));
     }
     const onOverflow = () => this.reportDedupOverflow();
     this.seen = new SeenMessages(this.config.replayWindowMs, { onOverflow });
@@ -508,6 +523,15 @@ export class Plexus {
     dedupId?: string;
   }): Promise<T> {
     this.assertJoined();
+    // L'attente dans la file compte dans le délai de la requête.
+    return this.ask<T>(options, this.pace(options.to, options.type));
+  }
+
+  /** Une requête qui part quand `ready` se résout (aussitôt par défaut : hors file). */
+  private ask<T>(
+    options: Parameters<Plexus["request"]>[0],
+    ready: Promise<void> = Promise.resolve(),
+  ): Promise<T> {
     const requestId = crypto.randomUUID();
     const timeoutMs = options.timeout ?? this.config.requestTimeoutMs;
     const stamps = { to: options.to, type: options.type, requestId, ...dedup(options.dedupId) };
@@ -518,8 +542,7 @@ export class Plexus {
     this.pendingRequests.set(requestId, { to: options.to, sentAt: Date.now() });
     const forget = () => this.pendingRequests.delete(requestId);
     reply.then(forget, forget);
-    // L'attente dans la file compte dans le délai de la requête.
-    this.pace(options.to, options.type)
+    ready
       .then(() => {
         // Expirée pendant l'attente : rien à envoyer.
         if (this.replies.has(requestId)) return this.emit(stamps, options.body, options.avoid);
@@ -788,6 +811,8 @@ export class Plexus {
     // Traitement en série par lien : la vérification des signatures est asynchrone, l'ordre
     // d'arrivée doit pourtant être respecté.
     let inbox = Promise.resolve();
+    // Avant la première trame : la limite de ce lien peut être surchargée (`rate.for`).
+    this.limiter?.meetLink(nodeId, pending.user.certificate.userId);
     const messages = link.onMessage.subscribe((data) => {
       // Avant de décoder et de vérifier : un flood ne coûte presque rien à écarter.
       if (this.limiter && !this.limiter.admitFrame(nodeId, data.length)) {
@@ -988,13 +1013,17 @@ export class Plexus {
     // Un numéro neuf, pour qu'un voisin qui nous avait perdus nous reprenne aussitôt.
     const advert = await this.nextAdvert();
     if (!this.peers.has(nodeId)) return;
-    const limits = this.limiter?.limits;
-    if (limits) {
-      // Avant les routes : le voisin règle son débit vers moi avant d'envoyer.
+    const peer = this.peers.get(nodeId);
+    if (this.limiter && peer) {
+      // Avant les routes : le voisin règle son débit vers moi avant d'envoyer. Les limites sont
+      // celles de ce lien et de son utilisateur, surcharge comprise : la trame lui est propre.
+      const userId = peer.user.certificate.userId;
+      const origin = this.limiter.limitsFor(userId, { nodeId, direct: true });
       this.sendFrame(nodeId, {
         control: "limits",
-        perLink: limits.perLink,
-        broadcasts: { messages: limits.perOrigin.broadcasts },
+        perLink: this.limiter.meetLink(nodeId, userId),
+        broadcasts: { messages: origin.perOrigin.broadcasts },
+        ...(this.limiter.overridden(userId) && { origin }),
       });
     }
     this.sendFrame(nodeId, {
@@ -1006,7 +1035,13 @@ export class Plexus {
   private async receiveControl(from: string, frame: ControlFrame): Promise<void> {
     if (frame.control === "limits") {
       const peer = this.peers.get(from);
-      if (peer) peer.limits = { perLink: frame.perLink, broadcasts: frame.broadcasts };
+      if (peer) {
+        peer.limits = {
+          perLink: frame.perLink,
+          broadcasts: frame.broadcasts,
+          ...(frame.origin && { origin: frame.origin }),
+        };
+      }
       return;
     }
     if (frame.control === "withdraw") {
@@ -1087,7 +1122,7 @@ export class Plexus {
     if (!this.pacer) return Promise.resolve();
     return this.pacer.acquire(`to:${to}`, () => {
       const wanted: { key: string; rate: Rate }[] = [];
-      const limits = this.router.get(to)?.advert.limits;
+      const limits = this.destinationLimits(to);
       const typed =
         limits?.types && Object.hasOwn(limits.types, type) ? limits.types[type] : undefined;
       if (typed) wanted.push({ key: `dest:${to}:type:${type}`, rate: typed });
@@ -1097,6 +1132,38 @@ export class Plexus {
       if (hop && link) wanted.push({ key: `link:${hop}`, rate: link });
       return wanted;
     });
+  }
+
+  /**
+   * Ce que `to` accepte de moi : sa trame `limits` s'il est voisin et me surcharge, sinon sa
+   * réponse à `plexus:limits`, sinon son annonce de route publique.
+   */
+  private destinationLimits(to: string): AnnouncedLimits | undefined {
+    const own = this.peers.get(to)?.limits?.origin ?? this.limitAnswers.get(to)?.limits;
+    return own ?? this.router.get(to)?.advert.limits;
+  }
+
+  /**
+   * La file vers une destination lointaine attend : elle me surcharge peut-être sans que son
+   * annonce publique le dise. Une question par destination et par `LIMITS_ANSWER_MS`.
+   */
+  private paceWaiting(lane: string): void {
+    if (!lane.startsWith("to:")) return;
+    const to = lane.slice(3);
+    if (this.peers.has(to) || this.askingLimits.has(to) || this.limitAnswers.has(to)) return;
+    if (!this.router.get(to)?.advert.limits) return;
+    this.askingLimits.add(to);
+    this.ask<unknown>({ to, type: LIMITS_REQUEST, body: null })
+      .then((answer) => {
+        const parsed = AnnouncedLimitsSchema.safeParse(answer);
+        const limits = parsed.success ? parsed.data : null;
+        this.limitAnswers.set(to, { limits }, Date.now() + LIMITS_ANSWER_MS);
+      })
+      .catch(() => {
+        // Sans réponse, l'annonce publique suffit ; on ne redemande pas tout de suite.
+        this.limitAnswers.set(to, { limits: null }, Date.now() + LIMITS_ANSWER_MS);
+      })
+      .finally(() => this.askingLimits.delete(to));
   }
 
   /** Un broadcast part vers chaque voisin : il attend leurs limites de lien et de broadcast. */
@@ -1322,7 +1389,10 @@ export class Plexus {
     if (to === this.nodeId && replyTo) return undefined;
     const origin = this.originOf(from);
     const kind = to === BROADCAST ? "broadcast" : to === this.nodeId ? "delivered" : "relayed";
-    return this.limiter.admit(origin, kind, this.isStranger(origin), envelope.stamps.type);
+    return this.limiter.admit(origin, kind, this.isStranger(origin), envelope.stamps.type, {
+      nodeId: from,
+      direct: this.peers.has(from),
+    });
   }
 
   /** Abandonne un message hors limite ; une requête reçoit `RATE_LIMITED`, tant que c'est raisonnable. */
@@ -1461,6 +1531,21 @@ export class Plexus {
   ): void {
     const requestId = stamps.requestId as string;
     const origin = user?.userId ?? `node:${stamps.from}`;
+    if (stamps.type === LIMITS_REQUEST) {
+      // Ce que j'accepte de l'utilisateur vérifié qui le demande, surcharge comprise : chiffré de
+      // bout en bout comme toute réponse, personne d'autre ne l'apprend.
+      const limits =
+        this.limiter?.limitsFor(origin, {
+          nodeId: stamps.from,
+          direct: this.peers.has(stamps.from),
+        }) ?? null;
+      this.emit(
+        { to: stamps.from, type: stamps.type, replyTo: requestId },
+        limits,
+        route.avoid,
+      ).catch((error) => this.error$.next({ context: `reply to ${stamps.from}`, error }));
+      return;
+    }
     let answered = false;
     let release: (() => void) | undefined;
     const respond = (responseBody: unknown, error: boolean) => {
