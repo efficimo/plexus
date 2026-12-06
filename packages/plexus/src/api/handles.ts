@@ -22,6 +22,13 @@ export interface Message<T = unknown> {
 export interface SendOptions {
   /** Nœuds à ne pas traverser (32 au plus). Défaut : `avoid` de `connect`. */
   avoid?: string[];
+  /**
+   * Identifiant logique de l'envoi. Ses copies (même `dedupId`, même type, même utilisateur
+   * émetteur : plusieurs de mes nœuds qui réagissent au même événement, un renvoi…) ne sont
+   * livrées qu'une fois à chaque destinataire pendant `timing.replayWindowMs` ; une requête
+   * copiée reçoit la réponse de la première, sans que le handler soit rappelé.
+   */
+  dedupId?: string;
 }
 
 export interface RequestOptions extends SendOptions {
@@ -54,6 +61,12 @@ export interface User {
   readonly nodes: ReadonlyObservableValue<Peer[]>;
   /** Écrit à tous ses nœuds joignables. */
   send(type: string, body?: unknown, options?: SendOptions): Promise<void>;
+  /**
+   * Interroge tous ses nœuds joignables : la première réponse gagne, les suivantes sont
+   * ignorées. Rejette si tous échouent (`AggregateError`), ou s'il n'a aucun nœud joignable
+   * (`PlexusStateError`).
+   */
+  request<T = unknown>(type: string, body?: unknown, options?: RequestOptions): Promise<T>;
 }
 
 /** L'utilisateur local : ce que seul le détenteur de la clé utilisateur peut faire. */
@@ -122,6 +135,7 @@ export class PeerHandle implements Peer {
       type,
       body,
       avoid: options.avoid ?? this.directory.defaults.avoid,
+      dedupId: options.dedupId,
     });
   }
 
@@ -132,6 +146,7 @@ export class PeerHandle implements Peer {
       body,
       timeout: options.timeout,
       avoid: options.avoid ?? this.directory.defaults.avoid,
+      dedupId: options.dedupId,
     });
   }
 }
@@ -157,6 +172,13 @@ export class UserHandle implements User {
 
   async send(type: string, body?: unknown, options?: SendOptions): Promise<void> {
     await Promise.all(this.nodes$.getValue().map((peer) => peer.send(type, body, options)));
+  }
+
+  request<T = unknown>(type: string, body?: unknown, options?: RequestOptions): Promise<T> {
+    const nodes = this.nodes$.getValue();
+    if (nodes.length === 0)
+      return Promise.reject(new PlexusStateError(`User ${this.userId} has no reachable node`));
+    return Promise.any(nodes.map((peer) => peer.request<T>(type, body, options)));
   }
 }
 

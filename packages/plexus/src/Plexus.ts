@@ -24,12 +24,12 @@ import {
   type PresenceEntry,
   type SignalMessage,
 } from "./lobby/Lobby.js";
+import { ExpiringMap, SeenMessages } from "./messaging/dedup.js";
 import {
   attestHop,
   checkAvoid,
   Fingerprints,
   openEnvelope,
-  SeenMessages,
   signEnvelope,
   verifyEnvelope,
   verifyHops,
@@ -216,7 +216,12 @@ export class Plexus {
   private readonly adverts = new AdvertVerifier(this.userVerifier);
   private currentUser: PlexusUser;
   private readonly pending = new PendingQueue<Outgoing>();
-  private readonly seen = new SeenMessages();
+  private readonly seen: SeenMessages;
+  /** Messages porteurs d'un `dedupId` déjà livrés, par émetteur logique. */
+  private readonly dedupMessages: ExpiringMap<true>;
+  /** Requêtes porteuses d'un `dedupId` : leur réponse, rejouée pour chaque copie. */
+  private readonly dedupRequests: ExpiringMap<DedupRequest>;
+  private lastOverflowReport = 0;
   private readonly fingerprints = new Fingerprints();
   /** Routes modifiées ou perdues depuis le dernier envoi incrémental aux voisins. */
   private readonly dirtyRoutes = new Set<string>();
@@ -287,6 +292,10 @@ export class Plexus {
       replayWindowMs: config.replayWindowMs ?? 5 * 60_000,
     };
     this.acceptPeer = config.acceptPeer;
+    const onOverflow = () => this.reportDedupOverflow();
+    this.seen = new SeenMessages(this.config.replayWindowMs, { onOverflow });
+    this.dedupMessages = new ExpiringMap({ onOverflow });
+    this.dedupRequests = new ExpiringMap({ onOverflow });
     this.router = new Router(this.identity.nodeId, { maxHops: this.config.maxHops });
     this.capacity$ = new ObservableValue<Capacity>({
       maxDirect: this.config.maxDirect,
@@ -399,20 +408,30 @@ export class Plexus {
     type: string;
     body?: unknown;
     avoid?: string[];
+    dedupId?: string;
   }): Promise<void> {
     this.assertJoined();
-    await this.emit({ to: options.to, type: options.type }, options.body, options.avoid);
+    await this.emit(
+      { to: options.to, type: options.type, ...dedup(options.dedupId) },
+      options.body,
+      options.avoid,
+    );
   }
 
   /**
    * Diffuse un message à tout le maillage : chaque nœud le relaie à ses voisins, une seule
    * livraison par nœud. Retourne le nombre de pairs directs atteints.
    */
-  async broadcast(options: { type: string; body?: unknown; avoid?: string[] }): Promise<number> {
+  async broadcast(options: {
+    type: string;
+    body?: unknown;
+    avoid?: string[];
+    dedupId?: string;
+  }): Promise<number> {
     this.assertJoined();
     // Pas de destinataire unique : un broadcast part en clair, lisible par tout le maillage.
     const envelope = await this.sign(
-      { from: this.nodeId, to: BROADCAST, type: options.type },
+      { from: this.nodeId, to: BROADCAST, type: options.type, ...dedup(options.dedupId) },
       {
         body: options.body,
         avoid: options.avoid,
@@ -441,11 +460,13 @@ export class Plexus {
     body?: unknown;
     timeout?: number;
     avoid?: string[];
+    /** Copies d'une même requête (voir `send`) : le handler distant ne la traite qu'une fois. */
+    dedupId?: string;
   }): Promise<T> {
     this.assertJoined();
     const requestId = crypto.randomUUID();
     const timeoutMs = options.timeout ?? this.config.requestTimeoutMs;
-    const stamps = { to: options.to, type: options.type, requestId };
+    const stamps = { to: options.to, type: options.type, requestId, ...dedup(options.dedupId) };
     return new Promise<T>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pendingRequests.delete(requestId);
@@ -992,7 +1013,7 @@ export class Plexus {
       recipient,
     );
     // Nos propres messages, s'ils nous reviennent par un autre chemin, sont des doublons.
-    this.seen.markIfNew(envelope.msgId);
+    this.seen.markIfNew(envelope.msgId, envelope.emitAt);
     return envelope;
   }
 
@@ -1136,7 +1157,7 @@ export class Plexus {
     if (!(await verifyEnvelope(envelope, key))) return this.reject(from, envelope, "badSignature");
     const path = await verifyHops(envelope, from, this.fingerprints);
     if (!path) return this.reject(from, envelope, "badRoute");
-    if (!this.seen.markIfNew(envelope.msgId)) return;
+    if (!this.seen.markIfNew(envelope.msgId, envelope.emitAt)) return;
 
     const { to } = envelope.stamps;
     if (to === this.nodeId || to === BROADCAST) await this.deliver(from, envelope, path);
@@ -1229,11 +1250,20 @@ export class Plexus {
     if (route.crossed.length > 0) this.routeViolation$.next({ envelope, route });
     const sender = this.userOf(stamps.from);
     const user = sender && summarize(sender);
+    // Les copies d'un même envoi logique viennent du même utilisateur, pas forcément du même nœud.
+    const dedupKey =
+      stamps.dedupId !== undefined
+        ? JSON.stringify([user?.userId ?? stamps.from, stamps.type, stamps.dedupId])
+        : undefined;
+    const expiresAt = Date.now() + this.config.replayWindowMs;
     if (stamps.replyTo) {
       this.handleResponse(stamps, body, route);
     } else if (stamps.requestId) {
-      this.handleRequest(stamps, body, user, route);
+      this.handleRequest(stamps, body, user, route, dedupKey);
+    } else if (dedupKey !== undefined && this.dedupMessages.has(dedupKey)) {
+      this.drop(envelope, "duplicate");
     } else {
+      if (dedupKey !== undefined) this.dedupMessages.set(dedupKey, true, expiresAt);
       this.messageReceived$.next({ stamps, body, user, route });
     }
   }
@@ -1243,6 +1273,7 @@ export class Plexus {
     body: unknown,
     user: UserSummary | undefined,
     route: MessageRoute,
+    dedupKey?: string,
   ): void {
     const requestId = stamps.requestId as string;
     let answered = false;
@@ -1255,6 +1286,33 @@ export class Plexus {
         route.avoid,
       ).catch((cause) => this.error$.next({ context: `reply to ${stamps.from}`, error: cause }));
     };
+    if (dedupKey !== undefined) {
+      // Copie d'une requête déjà reçue : même réponse, sans rappeler le handler.
+      const known = this.dedupRequests.get(dedupKey);
+      if (known) {
+        if (known.outcome) respond(known.outcome.body, known.outcome.error);
+        else known.waiters.push(respond);
+        return;
+      }
+      const entry: DedupRequest = { waiters: [] };
+      this.dedupRequests.set(dedupKey, entry, Date.now() + this.config.replayWindowMs);
+      const original = respond;
+      const settle = (responseBody: unknown, error: boolean) => {
+        if (entry.outcome) return;
+        entry.outcome = { body: responseBody, error };
+        original(responseBody, error);
+        for (const waiter of entry.waiters.splice(0)) waiter(responseBody, error);
+      };
+      this.request$.next({
+        stamps,
+        body,
+        user,
+        route,
+        reply: (responseBody) => settle(responseBody, false),
+        fail: (payload) => settle(payload, true),
+      });
+      return;
+    }
     this.request$.next({
       stamps,
       body,
@@ -1286,9 +1344,31 @@ export class Plexus {
     });
   }
 
+  /** Plafond mémoire de déduplication atteint : signalé au plus une fois par minute. */
+  private reportDedupOverflow(): void {
+    const now = Date.now();
+    if (now - this.lastOverflowReport < 60_000) return;
+    this.lastOverflowReport = now;
+    this.error$.next({
+      context: "dedup",
+      error: new Error("Duplicate detection memory is full: unexpired entries are being forgotten"),
+    });
+  }
+
   private assertJoined(): void {
     if (!this.joined) throw new PlexusStateError("Call join() before sending messages");
   }
+}
+
+/** Requête porteuse d'un `dedupId` : sa réponse une fois connue, et les copies qui l'attendent. */
+interface DedupRequest {
+  outcome?: { body: unknown; error: boolean };
+  waiters: ((body: unknown, error: boolean) => void)[];
+}
+
+/** `dedupId` dans les stamps seulement s'il est fourni. */
+function dedup(dedupId: string | undefined): { dedupId?: string } {
+  return dedupId === undefined ? {} : { dedupId };
 }
 
 type UnsignedPresence = Omit<PresenceEntry, "publicKey" | "signature">;

@@ -141,6 +141,7 @@ await mesh.broadcast("SYNC", {}); // readable by the whole mesh
 // a thrown error rejects the caller with PlexusRemoteError
 mesh.handle("FETCH_DATA", ({ body }) => ({ data: body }));
 const result = await peer.request("FETCH_DATA", { id: 42 });
+const fastest = await peer.user.request("FETCH_DATA", { id: 42 }); // all their nodes, first reply wins
 
 // Myself
 await mesh.me.user.setProfile({ name: "Kaito", status: "away" });
@@ -151,6 +152,26 @@ await mesh.close();
 A `Peer` exposes `state` (`connecting`, `connected`, `routed`, then `gone` once it left),
 `distance` (hops) and its own `messages`; a `User` exposes `profile` and `nodes`. Every
 `ReadonlyObservableValue` emits its current value on `subscribe` and has `getValue()`.
+
+### Delivered once
+
+Every message carries a random `msgId`, signed by its sender. A node remembers the `msgId`s it
+has handled for the whole replay window (`timing.replayWindowMs`, 5 min, counted from the
+message's timestamp): a copy that arrives through another path is ignored, and a message older
+than the window is rejected anyway. Both checks hand over to each other with no gap.
+
+Copies of one _logical_ send are different messages — several of my tabs reacting to the same
+event, a retry after a timeout. Give them the same `dedupId`:
+
+```typescript
+await peer.send("ORDER_PLACED", order, { dedupId: order.id });
+await peer.request("CHARGE", payment, { dedupId: payment.id });
+```
+
+Each recipient delivers a `dedupId` once per sender user and message type during the window
+(further copies show up on `diagnostics.dropped` with the reason `duplicate`). A copied request
+does not call the handler again: it gets the first one's reply, even if it arrives while the
+handler is still running.
 
 ### Typed channels
 

@@ -214,4 +214,83 @@ describe("Plexus.connect / Mesh", () => {
     await assert.rejects(mesh.me.user.exportBackup("secret"), PlexusStateError);
     await mesh.close();
   });
+
+  it("ne livre qu'une fois les copies d'un même dedupId venues de nœuds d'un même utilisateur", async () => {
+    w = world();
+    const user = await PlexusIdentity.generate({ exportable: true });
+    const alice = await w.connect("alice");
+    const laptop = await w.connect("bob", user);
+    const phone = await w.connect("bob", user);
+    await waitFor(
+      () => connected(laptop, alice) && connected(phone, alice) && connected(alice, phone),
+      { label: "liens directs" },
+    );
+
+    const received: unknown[] = [];
+    alice.messages.subscribe(({ body }) => received.push(body));
+    const duplicates: string[] = [];
+    alice.diagnostics.dropped.subscribe(({ reason }) => duplicates.push(reason));
+
+    await laptop.send(alice.me.nodeId, "event", "e1", { dedupId: "event-1" });
+    await phone.send(alice.me.nodeId, "event", "e1", { dedupId: "event-1" });
+    await phone.send(alice.me.nodeId, "event", "e2", { dedupId: "event-2" });
+    await laptop.send(alice.me.nodeId, "event", "e3");
+    await laptop.send(alice.me.nodeId, "event", "e3");
+    await waitFor(() => received.length === 4 && duplicates.length === 1, {
+      label: "livraisons",
+    });
+    // Deux nœuds, deux liens : aucun ordre garanti entre eux.
+    assert.deepEqual(received.sort(), ["e1", "e2", "e3", "e3"]);
+    assert.deepEqual(duplicates, ["duplicate"]);
+  });
+
+  it("une requête copiée reçoit la réponse de la première, handler appelé une fois", async () => {
+    w = world();
+    const user = await PlexusIdentity.generate({ exportable: true });
+    const alice = await w.connect("alice");
+    const laptop = await w.connect("bob", user);
+    const phone = await w.connect("bob", user);
+    await waitFor(() => connected(laptop, alice) && connected(phone, alice), {
+      label: "liens directs",
+    });
+
+    let calls = 0;
+    alice.handle("charge", async ({ body }) => {
+      calls++;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      return { charged: body, receipt: calls };
+    });
+    const options = { dedupId: "payment-42" };
+    const [first, second] = await Promise.all([
+      laptop.request(alice.me.nodeId, "charge", 10, options),
+      phone.request(alice.me.nodeId, "charge", 10, options),
+    ]);
+    assert.equal(calls, 1);
+    assert.deepEqual(first, { charged: 10, receipt: 1 });
+    assert.deepEqual(second, first);
+    // Copie arrivée après la réponse : rejouée aussitôt.
+    assert.deepEqual(await phone.request(alice.me.nodeId, "charge", 10, options), first);
+    assert.equal(calls, 1);
+  });
+
+  it("user.request : la première réponse de ses nœuds gagne", async () => {
+    w = world();
+    const user = await PlexusIdentity.generate({ exportable: true });
+    const alice = await w.connect("alice");
+    const laptop = await w.connect("bob", user);
+    const phone = await w.connect("bob", user);
+    const bob = () => alice.users.getValue().find((u) => u.userId === user.nodeId);
+    await waitFor(() => bob()?.nodes.getValue().length === 2, { label: "deux nœuds de bob" });
+
+    laptop.handle("whoami", async () => {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      return "laptop";
+    });
+    phone.handle("whoami", () => "phone");
+    const target = bob();
+    assert.ok(target);
+    assert.equal(await alice.request(target, "whoami"), "phone");
+
+    await assert.rejects(alice.request(target, "nobody"), AggregateError);
+  });
 });
