@@ -79,6 +79,8 @@ export class TabPort implements MeshPort {
     { declaration: HandlerDeclaration; subscription?: SubscriptionInterface }
   >();
   private readonly invites = new Map<string, number>();
+  /** Utilisateurs de confiance du carnet, rendus à chaque nouveau gateway porté ici. */
+  private knownUsers?: string[];
   /** Le prochain port, attendu par les opérations demandées pendant une reprise. */
   private next?: DeferredPromise<MeshPort>;
   private closed = false;
@@ -149,6 +151,15 @@ export class TabPort implements MeshPort {
     await (await this.ready()).updateProfile(profile);
   }
 
+  /**
+   * Seul l'onglet qui porte le nœud les transmet : chaque onglet lit le même carnet rangé, et
+   * celui qui reprend le nœud les rend à son tour.
+   */
+  setKnownUsers(userIds: string[]): void {
+    this.knownUsers = userIds;
+    this.current?.port.setKnownUsers?.(userIds);
+  }
+
   async refreshRates(userId?: string): Promise<void> {
     await (await this.ready()).refreshRates?.(userId);
   }
@@ -193,6 +204,7 @@ export class TabPort implements MeshPort {
       throw new TabTakeoverError("The browser's node changed: its keys were not kept");
     }
     this.current = attachment;
+    if (this.knownUsers) port.setKnownUsers?.(this.knownUsers);
     const forward =
       <T>(target: Observable<T>) =>
       (value: T) =>

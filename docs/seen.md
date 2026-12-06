@@ -57,6 +57,7 @@ interface SeenRecord {
   profile: UserProfile; // profil le plus récent vu, signé par la clé de l'utilisateur
   lastSeen: number; // dernier instant où l'un de ses nœuds était dans `nodes`
   direct: boolean; // l'un de ses nœuds a été un pair direct de ce navigateur
+  trusted?: true; // et ce lien a duré `rate.strangerMs` : il n'est plus étranger (rate-limit.md)
 }
 type SeenSnapshot = SeenRecord[]; // au plus `maxUsers`, triés par `lastSeen` décroissant
 ```

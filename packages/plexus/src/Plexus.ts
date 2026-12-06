@@ -135,6 +135,8 @@ interface Peer {
   lastSeen: number;
   /** Ouverture du lien : un utilisateur cesse d'être étranger après `rate.strangerMs`. */
   since: number;
+  /** Publie l'état quand le lien atteint `rate.strangerMs` (confiance acquise). */
+  trustTimer?: ReturnType<typeof setTimeout>;
   /** Ce que ce voisin accepte de moi (trame `limits`), une fois reçu. */
   limits?: LinkLimits;
   unsubscribe(): void;
@@ -287,6 +289,8 @@ export class Plexus {
 
   private readonly nodes$ = new ObservableValue<Record<string, NodeEntry>>({});
   private readonly users$ = new ObservableValue<Record<string, UserEntry>>({});
+  /** Utilisateurs dont la confiance a été acquise auparavant (`setKnownUsers`, le carnet). */
+  private knownUsers = new Set<string>();
   private readonly capacity$: ObservableValue<Capacity>;
   private readonly peerConnecting$ = new Observable<{ nodeId: string }>();
   private readonly peerConnected$ = new Observable<{ nodeId: string; userId: string }>();
@@ -425,6 +429,15 @@ export class Plexus {
   setTypeRates(rates: Record<string, TypeRate>): void {
     if (!this.limiter?.setHandlerRates(rates)) return;
     this.advertise().catch((error) => this.error$.next({ context: "advertise", error }));
+  }
+
+  /**
+   * Utilisateurs dont la confiance a été acquise lors d'une session précédente (`trusted`, rangé
+   * par le carnet) : ils ne sont pas étrangers, sans attendre `rate.strangerMs`. Remplace la liste
+   * précédente. `Mesh` s'en charge quand le carnet est rangé (`seenStorage`).
+   */
+  setKnownUsers(userIds: Iterable<string>): void {
+    this.knownUsers = new Set(userIds);
   }
 
   /**
@@ -847,6 +860,15 @@ export class Plexus {
         .catch((error) => this.error$.next({ context: `receive from ${nodeId}`, error }));
     });
     const closes = link.onClose.subscribe(() => this.closeLink(nodeId, link));
+    const strangerMs = this.limiter?.limits.strangerMs;
+    // Sans `unref`, un lien ouvert garderait le processus en vie pour une simple publication.
+    const trustTimer =
+      strangerMs === undefined
+        ? undefined
+        : setTimeout(() => {
+            if (this.peers.get(nodeId)?.link === link) this.publishState();
+          }, strangerMs);
+    (trustTimer as { unref?: () => void } | undefined)?.unref?.();
     this.peers.set(nodeId, {
       link,
       instanceId: pending.instanceId,
@@ -854,6 +876,7 @@ export class Plexus {
       user: pending.user,
       lastSeen: Date.now(),
       since: Date.now(),
+      trustTimer,
       unsubscribe: () => {
         messages.unsubscribe();
         closes.unsubscribe();
@@ -869,6 +892,7 @@ export class Plexus {
     const peer = this.peers.get(nodeId);
     if (peer?.link !== link) return;
     peer.unsubscribe();
+    clearTimeout(peer.trustTimer);
     this.peers.delete(nodeId);
     this.limiter?.forgetLink(nodeId);
     this.linkReports.delete(nodeId);
@@ -998,6 +1022,9 @@ export class Plexus {
       const { userPublicKey } = (this.userOf(nodeId) as PlexusUser).certificate;
       const profile = profiles.get(userId) as UserProfile;
       users[userId] = { userId, publicKey: userPublicKey, metadata, profile, nodeIds: [nodeId] };
+    }
+    for (const user of Object.values(users)) {
+      if (this.trustEarned(user.userId)) user.trusted = true;
     }
     return users;
   }
@@ -1406,15 +1433,24 @@ export class Plexus {
     return this.userOf(nodeId)?.certificate.userId ?? `node:${nodeId}`;
   }
 
-  /** Ni moi, ni un utilisateur dont un nœud est pair direct depuis `rate.strangerMs`. */
+  /**
+   * Ni moi, ni un utilisateur dont la confiance est acquise : l'un de ses nœuds est pair direct
+   * depuis `rate.strangerMs`, ou il l'a été avant (`setKnownUsers`).
+   */
   private isStranger(origin: string): boolean {
     if (!this.limiter || origin === this.userId) return false;
+    return !this.knownUsers.has(origin) && !this.trustEarned(origin);
+  }
+
+  /** L'un des nœuds de cet utilisateur est pair direct depuis `rate.strangerMs`. */
+  private trustEarned(userId: string): boolean {
+    if (!this.limiter) return false;
     const now = Date.now();
     for (const peer of this.peers.values()) {
-      if (peer.user.certificate.userId !== origin) continue;
-      if (now - peer.since >= this.limiter.limits.strangerMs) return false;
+      if (peer.user.certificate.userId !== userId) continue;
+      if (now - peer.since >= this.limiter.limits.strangerMs) return true;
     }
-    return true;
+    return false;
   }
 
   /** Limite par origine d'un message vérifié : `undefined` s'il passe. */

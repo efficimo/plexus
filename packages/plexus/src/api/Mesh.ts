@@ -129,6 +129,8 @@ export class Mesh {
   private readonly directory: Directory;
   private readonly seenBook: SeenBook;
   private readonly seenSync?: SeenSync;
+  /** Dernière liste de confiance rendue au nœud (`setKnownUsers`). */
+  private sharedTrust = "";
   private readonly messages$: MessageFeed;
   private readonly errors$ = new Observable<{ context: string; error: unknown }>();
   private readonly handlers = new Map<
@@ -172,7 +174,8 @@ export class Mesh {
         () => role.getValue() === "gateway",
         report,
       );
-      void this.seenSync.load();
+      // Rangée seulement : sans stockage, la confiance d'une session lui suffit.
+      void this.seenSync.load().then(() => this.shareTrust());
     }
     this.me = this.directory.me;
     this.messages = this.messages$;
@@ -185,8 +188,9 @@ export class Mesh {
     this.subscriptions = [
       port.onError.subscribe((error) => this.errors$.next(error)),
       port.users.subscribe((users) => {
-        this.seenBook.observe(users, port.nodes.getValue());
-        this.seenSync?.changed(false);
+        const gained = this.seenBook.observe(users, port.nodes.getValue());
+        this.seenSync?.changed(gained);
+        this.shareTrust();
       }),
       this.seenBook.users.subscribe(() => this.seenSync?.changed(true)),
       port.onMessageReceived.subscribe(({ stamps, body, user, route }) => {
@@ -376,6 +380,7 @@ export class Mesh {
   /** Oublie un utilisateur du carnet (`seen`), ou tout le carnet sans argument. */
   async forget(userId?: string): Promise<void> {
     this.seenBook.forget(userId);
+    this.shareTrust();
     await this.seenSync?.forgotten();
   }
 
@@ -396,6 +401,16 @@ export class Mesh {
     await this.seenSync?.close();
     this.messages$.complete();
     this.directory.dispose();
+  }
+
+  /** Rend au nœud les utilisateurs de confiance du carnet rangé, quand la liste change. */
+  private shareTrust(): void {
+    if (!this.seenSync) return;
+    const trusted = this.seenBook.trusted().sort();
+    const key = trusted.join(",");
+    if (key === this.sharedTrust) return;
+    this.sharedTrust = key;
+    this.port.setKnownUsers?.(trusted);
   }
 
   private sender(stamps: Stamps, userId: string | undefined, route: MessageRoute): Peer {

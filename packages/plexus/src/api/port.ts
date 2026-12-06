@@ -30,4 +30,6 @@ export type MeshPort = Pick<
   setTypeRates?(rates: Record<string, TypeRate>): void;
   /** Oublie les surcharges de `rate.for` (`Plexus.refreshRates`). Absent : sans effet. */
   refreshRates?(userId?: string): void | Promise<void>;
+  /** Utilisateurs de confiance rangés par le carnet (`Plexus.setKnownUsers`). Absent : ignorés. */
+  setKnownUsers?(userIds: string[]): void;
 };

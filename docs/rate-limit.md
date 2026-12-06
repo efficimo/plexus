@@ -53,7 +53,11 @@ mille. Un utilisateur est **étranger** sauf si :
 - une surcharge par pair (`rate.for`, voir plus bas) le désigne : l'application le connaît ;
 - ou l'un de ses nœuds est un pair direct de ce nœud depuis au moins `strangerMs` (5 min). Les
   pairs directs sont peu nombreux (`maxDirect`) et chacun reste borné par sa limite par lien :
-  l'attaquant n'y gagne presque rien.
+  l'attaquant n'y gagne presque rien ;
+- ou il l'a été lors d'une session précédente : cette **confiance acquise** (`trusted` dans
+  `plexus.users`) est rangée par le carnet des utilisateurs vus et rendue au nœud au démarrage
+  (`Plexus.setKnownUsers`). Un lien plus court que `strangerMs` ne l'accorde pas. Le carnet est
+  une donnée locale : qui peut l'écrire peut l'accorder, comme tout le stockage du navigateur.
 
 Un étranger a son propre seau **et** puise dans un seau `strangers` commun à tous les étrangers :
 mille fausses identités se partagent un seul petit budget, sans toucher à celui des utilisateurs
@@ -251,8 +255,9 @@ requêtes en cours, `rateLimited`, `RATE_LIMITED`, presets (`RATE_PRESETS`) et `
 - **Une réponse à l'une de mes requêtes n'est pas comptée à l'arrivée** : son débit est celui de
   mes propres requêtes. Elle l'est aux relais, comme tout trafic.
 - **Une requête dont le handler ne répond jamais** rend sa place après une minute.
-- **Pas encore de surcharge par pair** : en attendant `rate.for`, un utilisateur cesse d'être
-  étranger seulement par l'ancienneté d'un lien direct avec l'un de ses nœuds.
+- **La confiance acquise survit au redémarrage** si le carnet est rangé (`seenStorage`, choisi
+  avec le stockage `auto`). Sans carnet rangé, elle dure le temps de la session. Oublier un
+  utilisateur (`mesh.forget`) la lui retire.
 
 Livré (étape 2) : limites par origine signées dans le `RouteAdvert` (messages, rafale, broadcasts),
 trame de contrôle `limits` à l'ouverture du lien (limite par lien et broadcasts), file de

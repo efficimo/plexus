@@ -158,4 +158,9 @@ export interface UserEntry {
   /** Ce profil, signé par la clé de l'utilisateur : il se vérifie seul (`verifyProfile`). */
   profile: UserProfile;
   nodeIds: string[];
+  /**
+   * Confiance acquise : l'un de ses nœuds est pair direct de ce nœud depuis `rate.strangerMs`.
+   * Le carnet la range, pour qu'elle survive au redémarrage.
+   */
+  trusted?: boolean;
 }

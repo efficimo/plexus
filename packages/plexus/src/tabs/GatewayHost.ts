@@ -118,6 +118,7 @@ export class GatewayHost {
       onError: plexus.onError,
       updateProfile: (profile) => this.updateProfile(profile),
       refreshRates: (userId) => plexus.refreshRates(userId),
+      setKnownUsers: (userIds) => plexus.setKnownUsers(userIds),
       send: (options) => plexus.send(options),
       broadcast: (options) => plexus.broadcast(options),
       request: (options) => plexus.request(options),
