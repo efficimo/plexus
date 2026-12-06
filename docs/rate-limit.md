@@ -1,7 +1,7 @@
 # Limite de débit par pair
 
-> Conception. Les deux premières étapes du [découpage](#découpage-proposé) et les surcharges par
-> type de la troisième sont implémentées ; voir
+> Conception. Les trois premières étapes du [découpage](#découpage-proposé) sont implémentées ;
+> voir
 > [État de l'implémentation](#état-de-limplémentation). Voir aussi le
 > [modèle de menace](./threat-model.md) (Sybil, DoS) et la
 > [proposition d'API](./api-proposal.md) (« Niveau 2 : régler »).
@@ -119,7 +119,8 @@ Pour un pair et un type :
 
 1. si une limite existe pour ce type : `types` de la surcharge du pair > option de `handle` >
    `rate.types` ;
-2. sinon : surcharge du pair > base globale (`rate` moins `preset`) > preset > `balanced`.
+2. sinon : surcharge du pair, puis la base globale. Une surcharge qui nomme un preset part de ce
+   preset, pas de la base globale ; des champs seuls remplacent ceux de la base globale.
 
 Le coût d'un type vaut ainsi pour tout le monde, sauf exception explicite pour un pair ; la limite
 par lien et le seau des étrangers s'appliquent toujours.
@@ -287,6 +288,31 @@ l'émetteur réglée sur la limite du type. Écarts et précisions :
 - **Un type non annoncé** (`announce: false`) est appliqué à l'arrivée ; l'émetteur, qui ne le
   connaît pas, se règle sur `perOrigin` et apprend la limite au premier refus.
 
+Livré (étape 3, seconde partie) : surcharge par pair (`rate.for`), trame `limits` propre au lien
+avec les limites effectives du voisin, question `plexus:limits` d'un émetteur lointain. Écarts et
+précisions :
+
+- **Ce qu'une surcharge change** : `perLink`, `perOrigin` et `types`. Les étrangers, `strangerMs`,
+  `relayFactor` et la file de l'émetteur restent globaux. Un preset seul vaut tel quel ; un preset
+  et des champs, ce preset modifié ; des champs seuls, la base globale modifiée.
+- **`rate.for` est synchrone**, appelé à la première rencontre : au premier message d'un
+  utilisateur (le `nodeId` est alors celui de son nœud émetteur), et à l'ouverture de chaque lien
+  direct (`direct: true`). Le résultat est gardé : par utilisateur (10 000 au plus) et par lien,
+  jusqu'à sa fermeture. **Une liste qui change ne s'applique pas aux pairs déjà rencontrés** tant
+  que le nœud ne redémarre pas, sauf pour la limite par lien, réévaluée à chaque nouveau lien.
+- **Un `rate.for` qui lève** ou rend un débit invalide laisse la base globale s'appliquer ; l'erreur
+  est signalée dans `diagnostics.errors` (`rate.for <userId>`).
+- **Le trafic relayé d'un utilisateur surchargé** a droit à `relayFactor` × sa limite surchargée.
+- **La trame `limits` ne porte les limites par origine (`origin`) que si l'utilisateur du voisin
+  est surchargé** : sinon, l'annonce publique dit déjà tout.
+- **`plexus:limits` est posé quand la file vers une destination lointaine attend**, une fois par
+  destination et par 5 min, et seulement si la destination annonce des limites. Sans réponse,
+  l'annonce publique vaut pour 5 min. La réponse tait les types non annoncés. L'émetteur repart
+  d'un seau plein à la nouvelle limite : la marge sous la limite (moitié de la rafale) absorbe
+  l'écart.
+- **Une limite qui change donne un seau neuf** à l'arrivée aussi : le débit fait partie de la clé
+  du seau.
+
 ## Découpage proposé
 
 1. Seaux à jetons, limites par lien et par origine (`userId`) à l'arrivée et aux relais, seau des
@@ -294,6 +320,6 @@ l'émetteur réglée sur la limite du type. Écarts et précisions :
    `rate: false` — livré.
 2. Annonce (`RouteAdvert`, trame `limits`) et file de l'émetteur, `PlexusRateLimitError` —
    livré.
-3. Surcharges par type (`rate.types`, option de `handle`) et annonce des types — livré ; par pair
-   (`rate.for`), trame `limits` propre au lien, `plexus:limits`.
+3. Surcharges par type (`rate.types`, option de `handle`) et par pair (`rate.for`), annonce des
+   types, trame `limits` propre au lien, `plexus:limits` — livré.
 4. Trame `slowDown`, fermeture du lien et refus temporaire du voisin récidiviste.

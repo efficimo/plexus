@@ -1,4 +1,4 @@
-import { MAX_ANNOUNCED_TYPES } from "../wire.js";
+import { type AnnouncedLimits, MAX_ANNOUNCED_TYPES } from "../wire.js";
 
 /**
  * Limites de débit par pair : par voisin direct (avant toute vérification) et par utilisateur
@@ -38,6 +38,36 @@ export interface RateLimits {
   queue: { maxPending: number; maxWaitMs: number };
   /** Limites par type (`docs/rate-limit.md`) ; l'option `rate` de `handle` l'emporte. */
   types?: Record<string, TypeRate>;
+  /** Surcharge par pair (`docs/rate-limit.md`) : appelée une fois par utilisateur ou voisin. */
+  for?: RateFor;
+}
+
+/** Le pair dont `rate.for` règle les limites. */
+export interface RatePeer {
+  userId: string;
+  nodeId: string;
+  /** Voisin direct : la surcharge vaut aussi pour la limite par lien. */
+  direct: boolean;
+}
+
+/**
+ * Ce qu'une surcharge par pair peut changer : les limites qui se comptent par pair. Un preset tel
+ * quel ; un preset et des champs ; ou des champs seuls, qui remplacent ceux de la base globale.
+ */
+export type PeerRateOverride =
+  | RatePreset
+  | ({ preset?: RatePreset } & DeepPartial<Pick<RateLimits, "perLink" | "perOrigin">> & {
+        types?: Record<string, TypeRate>;
+      });
+
+/** `rate.for` : une surcharge pour ce pair, ou `undefined` pour garder la base globale. */
+export type RateFor = (peer: RatePeer) => PeerRateOverride | undefined;
+
+/** Limites effectives pour un pair surchargé. */
+interface PeerLimits {
+  perLink: RateLimits["perLink"];
+  perOrigin: RateLimits["perOrigin"];
+  types: Record<string, TypeRate>;
 }
 
 export type RatePreset = "balanced" | "strict" | "trusted" | "realtime";
@@ -51,8 +81,9 @@ type DeepPartial<T> = { [K in keyof T]?: T[K] extends object ? DeepPartial<T[K]>
 export type RateOptions =
   | false
   | RatePreset
-  | ({ preset?: RatePreset } & DeepPartial<Omit<RateLimits, "types">> & {
+  | ({ preset?: RatePreset } & DeepPartial<Omit<RateLimits, "types" | "for">> & {
         types?: Record<string, TypeRate>;
+        for?: RateFor;
       });
 
 const MINUTE = 60_000;
@@ -104,7 +135,10 @@ export function resolveRate(options: RateOptions | undefined): RateLimits | unde
     if (!preset) throw new TypeError(`Unknown rate preset "${String(options)}"`);
     return structuredClone(preset) as RateLimits;
   }
-  const { preset = "balanced", types, ...fields } = options;
+  const { preset = "balanced", types, for: forPeer, ...fields } = options;
+  if (forPeer !== undefined && typeof forPeer !== "function") {
+    throw new TypeError("rate.for must be a function");
+  }
   const base = RATE_PRESETS[preset];
   if (!base) throw new TypeError(`Unknown rate preset "${preset}"`);
   const limits = merge(structuredClone(base) as RateLimits, fields) as RateLimits;
@@ -112,10 +146,32 @@ export function resolveRate(options: RateOptions | undefined): RateLimits | unde
     for (const [type, rate] of Object.entries(types)) checkTypeRate(type, rate);
     limits.types = { ...types };
   }
+  if (forPeer) limits.for = forPeer;
   return limits;
 }
 
-/** Une limite par type : un débit strictement positif, une rafale au moins égale à 1. */
+/**
+ * Limites d'un pair surchargé : un preset tel quel, un preset et des champs, ou des champs qui
+ * remplacent ceux de `base`. Lève une `TypeError` si le résultat n'est pas un débit valide.
+ */
+export function resolvePeerRate(base: RateLimits, override: PeerRateOverride): PeerLimits {
+  const { preset, types, fields } =
+    typeof override === "string"
+      ? { preset: override, types: undefined, fields: {} }
+      : (({ preset, types, ...fields }) => ({ preset, types, fields }))(override);
+  const from = preset === undefined ? base : RATE_PRESETS[preset];
+  if (!from) throw new TypeError(`Unknown rate preset "${String(preset)}"`);
+  const resolved = merge(
+    { perLink: { ...from.perLink }, perOrigin: { ...from.perOrigin } },
+    fields,
+  ) as Pick<RateLimits, "perLink" | "perOrigin">;
+  checkTypeRate("perLink", resolved.perLink);
+  checkTypeRate("perOrigin", resolved.perOrigin);
+  for (const [type, rate] of Object.entries(types ?? {})) checkTypeRate(type, rate);
+  return { ...resolved, types: { ...types } };
+}
+
+/** Un débit : strictement positif, avec une rafale au moins égale à 1. */
 export function checkTypeRate(type: string, rate: TypeRate): void {
   const positive = (value: unknown) =>
     typeof value === "number" && Number.isFinite(value) && value > 0;
@@ -123,7 +179,7 @@ export function checkTypeRate(type: string, rate: TypeRate): void {
     !positive(rate?.messages) ||
     (rate.burst !== undefined && !(positive(rate.burst) && rate.burst >= 1))
   ) {
-    throw new TypeError(`Invalid rate for type "${type}"`);
+    throw new TypeError(`Invalid rate for "${type}"`);
   }
 }
 
@@ -239,10 +295,16 @@ export class RateLimiter {
   private readonly inflight = new Map<string, number>();
   /** Limites par type déclarées là où le type est traité (`handle`) : prioritaires. */
   private handlerRates: Record<string, TypeRate> = {};
+  /** `rate.for`, par utilisateur (limites par origine) : `null` pour la base globale. */
+  private readonly peerOrigins = new Map<string, PeerLimits | null>();
+  /** `rate.for`, par voisin direct (limite par lien). */
+  private readonly peerLinks = new Map<string, PeerLimits | null>();
 
   constructor(
     readonly limits: RateLimits,
     private readonly now: () => number = Date.now,
+    /** Un `rate.for` qui lève ou rend une limite invalide : la base globale s'applique. */
+    private readonly onForError: (peer: RatePeer, error: unknown) => void = () => {},
   ) {
     this.origins = new BucketMap(now);
     this.refusals = new BucketMap(now);
@@ -255,7 +317,7 @@ export class RateLimiter {
     const now = this.now();
     let link = this.links.get(nodeId);
     if (!link) {
-      const { perLink } = this.limits;
+      const perLink = this.peerLinks.get(nodeId)?.perLink ?? this.limits.perLink;
       link = {
         frames: new TokenBucket(perLink.messages, burstOf(perLink), now),
         bytes: new TokenBucket(perLink.bytes, 2 * perLink.bytes, now),
@@ -276,8 +338,12 @@ export class RateLimiter {
     return JSON.stringify(this.announcedTypes()) !== before;
   }
 
-  /** Limite propre à `type` : celle de `handle`, sinon `types` de la configuration. */
-  typeRate(type: string): TypeRate | undefined {
+  /**
+   * Limite propre à `type` : celle de la surcharge du pair, sinon celle de `handle`, sinon `types`
+   * de la configuration.
+   */
+  typeRate(type: string, peer?: PeerLimits | null): TypeRate | undefined {
+    if (peer && Object.hasOwn(peer.types, type)) return peer.types[type];
     return Object.hasOwn(this.handlerRates, type)
       ? this.handlerRates[type]
       : this.limits.types && Object.hasOwn(this.limits.types, type)
@@ -306,6 +372,76 @@ export class RateLimiter {
 
   forgetLink(nodeId: string): void {
     this.links.delete(nodeId);
+    this.peerLinks.delete(nodeId);
+  }
+
+  /** Ouverture d'un lien direct, avant sa première trame : `rate.for` règle sa limite par lien. */
+  meetLink(nodeId: string, userId: string): RateLimits["perLink"] {
+    if (!this.peerLinks.has(nodeId)) {
+      this.peerLinks.set(nodeId, this.override({ userId, nodeId, direct: true }));
+    }
+    return this.peerLinks.get(nodeId)?.perLink ?? this.limits.perLink;
+  }
+
+  /**
+   * Limites de cette origine : celles de `rate.for`, appelé à sa première rencontre (`from` : le
+   * nœud par lequel on la rencontre) puis gardé, ou `null` pour la base globale.
+   */
+  private peerOf(origin: string, from?: { nodeId: string; direct: boolean }): PeerLimits | null {
+    const known = this.peerOrigins.get(origin);
+    if (known !== undefined || !this.limits.for) return known ?? null;
+    // Sans utilisateur connu ou sans nœud d'origine, rien à demander à `rate.for`.
+    if (!from || origin.startsWith("node:")) return null;
+    const limits = this.override({ userId: origin, nodeId: from.nodeId, direct: from.direct });
+    if (this.peerOrigins.size >= MAX_BUCKETS) {
+      const oldest = this.peerOrigins.keys().next().value;
+      if (oldest !== undefined) this.peerOrigins.delete(oldest);
+    }
+    this.peerOrigins.set(origin, limits);
+    return limits;
+  }
+
+  private override(peer: RatePeer): PeerLimits | null {
+    if (!this.limits.for) return null;
+    try {
+      const override = this.limits.for(peer);
+      return override === undefined ? null : resolvePeerRate(this.limits, override);
+    } catch (error) {
+      this.onForError(peer, error);
+      return null;
+    }
+  }
+
+  /** Cette origine a une surcharge (`rate.for`) : elle n'est jamais étrangère. */
+  overridden(origin: string): boolean {
+    return this.peerOf(origin) !== null;
+  }
+
+  /**
+   * Ce que ce nœud accepte de cette origine, sous la forme d'une annonce : réponse à
+   * `plexus:limits`, et trame `limits` d'un voisin direct surchargé. Les types tus restent tus.
+   */
+  limitsFor(origin: string, from?: { nodeId: string; direct: boolean }): AnnouncedLimits {
+    const peer = this.peerOf(origin, from);
+    const { messages, burst, broadcasts } = peer?.perOrigin ?? this.limits.perOrigin;
+    const types: Record<string, Rate> = {};
+    const names = new Set([
+      ...Object.keys(this.announcedTypes()),
+      ...Object.keys(peer?.types ?? {}),
+    ]);
+    for (const type of [...names].sort()) {
+      const rate = this.typeRate(type, peer);
+      if (!rate || rate.announce === false) continue;
+      if (Object.keys(types).length >= MAX_ANNOUNCED_TYPES) break;
+      types[type] = {
+        messages: rate.messages,
+        ...(rate.burst !== undefined && { burst: rate.burst }),
+      };
+    }
+    return {
+      perOrigin: { messages, ...(burst !== undefined && { burst }), broadcasts },
+      ...(Object.keys(types).length > 0 && { types }),
+    };
   }
 
   /**
@@ -319,17 +455,24 @@ export class RateLimiter {
     kind: "delivered" | "broadcast" | "relayed",
     stranger: boolean,
     type?: string,
+    from?: { nodeId: string; direct: boolean },
   ): Refusal | undefined {
-    const { perOrigin, relayFactor } = this.limits;
-    const typed = kind === "delivered" && type !== undefined ? this.typeRate(type) : undefined;
+    const peer = this.peerOf(origin, from);
+    const { relayFactor } = this.limits;
+    const perOrigin = peer?.perOrigin ?? this.limits.perOrigin;
+    const typed =
+      kind === "delivered" && type !== undefined ? this.typeRate(type, peer) : undefined;
     const rate: Rate =
       kind === "broadcast"
         ? { messages: perOrigin.broadcasts }
         : kind === "relayed"
           ? { messages: relayFactor * perOrigin.messages, burst: relayFactor * burstOf(perOrigin) }
           : (typed ?? perOrigin);
-    const key = typed ? `type:${type}:${origin}` : `${kind}:${origin}`;
-    const retryAfter = this.origins.take([{ key, rate }], stranger ? [this.strangers] : []);
+    // Le débit fait partie de la clé : une limite qui change donne un seau neuf.
+    const key = `${typed ? `type:${type}` : kind}:${origin}|${rate.messages}|${rate.burst ?? ""}`;
+    // Un utilisateur surchargé n'est jamais étranger.
+    const shared = stranger && !peer ? [this.strangers] : [];
+    const retryAfter = this.origins.take([{ key, rate }], shared);
     return retryAfter === undefined ? undefined : { retryAfter };
   }
 
@@ -338,13 +481,15 @@ export class RateLimiter {
    * de réponse : répondre à un flood l'amplifierait.
    */
   mayRefuse(origin: string): boolean {
-    return this.refusals.take([{ key: origin, rate: this.limits.perOrigin }]) === undefined;
+    const rate = this.peerOf(origin)?.perOrigin ?? this.limits.perOrigin;
+    return this.refusals.take([{ key: origin, rate }]) === undefined;
   }
 
   /** Une requête de cette origine commence : faux si elle en a déjà trop en cours. */
   startRequest(origin: string): boolean {
     const count = this.inflight.get(origin) ?? 0;
-    if (count >= this.limits.perOrigin.requests) return false;
+    const { requests } = this.peerOf(origin)?.perOrigin ?? this.limits.perOrigin;
+    if (count >= requests) return false;
     this.inflight.set(origin, count + 1);
     return true;
   }

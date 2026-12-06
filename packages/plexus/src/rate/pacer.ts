@@ -25,6 +25,8 @@ export class SendPacer {
 
   constructor(
     private readonly queue: { maxPending: number; maxWaitMs: number },
+    /** Un envoi de `lane` doit attendre : l'occasion de demander une limite plus précise. */
+    private readonly onWait: (lane: string) => void = () => {},
     private readonly now: () => number = Date.now,
   ) {
     this.buckets = new BucketMap(now);
@@ -74,6 +76,7 @@ export class SendPacer {
         rate: margin(rate),
       }));
       const wait = this.buckets.take(wanted);
+      if (wait !== undefined) this.onWait(lane);
       if (wait !== undefined && this.now() - head.since + wait <= this.queue.maxWaitMs) {
         // Pas d'`unref` : un envoi qui attend est du travail en cours. L'attente est bornée par
         // `maxWaitMs`, et `leave` vide la file.
