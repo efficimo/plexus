@@ -44,3 +44,9 @@ verrou Web Locks, que le navigateur libère seul à la fermeture ou au plantage 
   `freeSlots = 0` → se retirer ; erreur réseau → garder l'état, réessayer au tick suivant.
 - Découverte seulement s'il reste des places ; une libération de lien direct déclenche aussitôt
   un cycle.
+
+## Limite de débit par pair (`RateLimiter`)
+
+Conception : [rate-limit.md](./rate-limit.md). Découpée en quatre PR : seaux et limites à
+l'arrivée et aux relais, presets ; annonce et file de l'émetteur ; surcharges par type et par pair ;
+avis `slowDown` et refus temporaire du voisin récidiviste.
