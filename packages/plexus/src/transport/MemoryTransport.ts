@@ -29,7 +29,8 @@ class MemoryLink implements PeerLink {
 
 interface MemorySession {
   offerer: string;
-  answerer: string;
+  /** Absent : offre au porteur, fixé par le premier qui l'accepte. */
+  answerer?: string;
   answererLink?: DeferredPromise<PeerLink>;
 }
 
@@ -47,14 +48,14 @@ export class MemoryTransport implements PeerTransport {
     private readonly localId: string,
   ) {}
 
-  async createOffer(remoteId: string): Promise<PendingOffer> {
+  async createOffer(remoteId?: string): Promise<PendingOffer> {
     const token = crypto.randomUUID();
     this.network.sessions.set(token, { offerer: this.localId, answerer: remoteId });
     return {
       sdp: token,
-      complete: async (answerSdp) => {
+      complete: async (answerSdp, remoteId) => {
         const session = this.network.sessions.get(answerSdp);
-        if (answerSdp !== token || !session?.answererLink) {
+        if (answerSdp !== token || !session?.answererLink || session.answerer !== remoteId) {
           throw new Error("Unknown memory session");
         }
         this.network.sessions.delete(token);
@@ -74,9 +75,11 @@ export class MemoryTransport implements PeerTransport {
 
   async acceptOffer(remoteId: string, offerSdp: string): Promise<PendingAnswer> {
     const session = this.network.sessions.get(offerSdp);
-    if (!session || session.offerer !== remoteId || session.answerer !== this.localId) {
+    const answerer = session?.answerer ?? this.localId;
+    if (!session || session.offerer !== remoteId || answerer !== this.localId) {
       throw new Error("Unknown memory session");
     }
+    session.answerer = answerer;
     const link = new DeferredPromise<PeerLink>();
     // Une annulation sans consommateur ne doit pas lever d'« unhandled rejection ».
     link.catch(() => {});

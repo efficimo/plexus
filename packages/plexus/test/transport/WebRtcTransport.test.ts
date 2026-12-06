@@ -51,4 +51,19 @@ describe("WebRtcTransport (node-datachannel)", () => {
     await waitFor(() => received.length === 1);
     assert.deepEqual(received, [{ text: "salut" }]);
   });
+
+  it("une offre faite sans connaître le pair s'ouvre avec celui qui y répond", async () => {
+    const offer = await transport().createOffer();
+    const answer = await transport().acceptOffer("alice", offer.sdp);
+    const [mine, theirs] = await Promise.all([offer.complete(answer.sdp, "bob"), answer.link]);
+    try {
+      assert.equal(mine.remoteId, "bob");
+      const received = new Promise<string>((resolve) => theirs.onMessage.subscribe(resolve));
+      mine.send("salut");
+      assert.equal(await received, "salut");
+    } finally {
+      mine.close();
+      theirs.close();
+    }
+  });
 });

@@ -11,10 +11,13 @@ export interface PeerLink {
   readonly onClose: ReadonlyObservable<void>;
 }
 
-/** Côté initiateur : l'offre à transmettre, puis l'application de la réponse. */
+/**
+ * Côté initiateur : l'offre à transmettre, puis l'application de la réponse. Le pair n'est connu
+ * qu'à la réponse (une offre peut être faite au porteur).
+ */
 export interface PendingOffer {
   readonly sdp: string;
-  complete(answerSdp: string): Promise<PeerLink>;
+  complete(answerSdp: string, remoteId: string): Promise<PeerLink>;
   cancel(): void;
 }
 
@@ -27,6 +30,7 @@ export interface PendingAnswer {
 
 /** Fabrique de liens directs. `WebRtcTransport` en production, `MemoryTransport` en test. */
 export interface PeerTransport {
-  createOffer(remoteId: string): Promise<PendingOffer>;
+  /** `remoteId` : le pair visé, s'il est déjà connu. */
+  createOffer(remoteId?: string): Promise<PendingOffer>;
   acceptOffer(remoteId: string, offerSdp: string): Promise<PendingAnswer>;
 }
