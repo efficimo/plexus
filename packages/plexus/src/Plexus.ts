@@ -222,6 +222,7 @@ export class Plexus {
   private readonly config: ResolvedConfig;
   private readonly scheduler: Scheduler;
   private readonly acceptPeer?: PlexusConfig["acceptPeer"];
+  private readonly onUserChange?: PlexusConfig["onUserChange"];
 
   private readonly peers = new Map<string, Peer>();
   private readonly connecting = new Map<string, PendingConnection>();
@@ -321,6 +322,7 @@ export class Plexus {
       replayWindowMs: config.replayWindowMs ?? 5 * 60_000,
     };
     this.acceptPeer = config.acceptPeer;
+    this.onUserChange = config.onUserChange;
     const rate = resolveRate(config.rate);
     if (rate) {
       this.limiter = new RateLimiter(rate);
@@ -384,7 +386,7 @@ export class Plexus {
     if (profile.issuedAt < this.currentUser.profile.issuedAt) {
       throw new PlexusIdentityError("The profile is older than the current one");
     }
-    this.currentUser = user;
+    this.setUser(user);
     if (!this.joined) return;
     await Promise.all([this.announce(), this.advertise()]);
   }
@@ -860,11 +862,20 @@ export class Plexus {
    */
   private adoptProfile(profile: UserProfile | undefined): void {
     if (!profile || profile.issuedAt <= this.currentUser.profile.issuedAt) return;
-    this.currentUser = { certificate: this.currentUser.certificate, profile };
+    this.setUser({ certificate: this.currentUser.certificate, profile });
     if (!this.joined) return;
     Promise.all([this.announce(), this.advertise()]).catch((error) =>
       this.error$.next({ context: "profile", error }),
     );
+  }
+
+  private setUser(user: PlexusUser): void {
+    this.currentUser = user;
+    try {
+      this.onUserChange?.(user);
+    } catch (error) {
+      this.error$.next({ context: "profile", error });
+    }
   }
 
   private publishState(): void {

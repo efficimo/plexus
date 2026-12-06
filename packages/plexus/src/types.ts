@@ -93,6 +93,11 @@ export interface PlexusConfig {
    * refuse le pair (liste blanche, parrainage…). Défaut : tout pair authentifié est accepté.
    */
   acceptPeer?: (peer: PeerCandidate) => boolean | Promise<boolean>;
+  /**
+   * Appelé quand l'utilisateur de ce nœud change de profil : `updateProfile`, ou profil plus
+   * récent repris d'un autre nœud du même utilisateur. Sert à ranger le nouveau profil.
+   */
+  onUserChange?: (user: PlexusUser) => void;
   /** Émission de l'annonce de route signée du nœud (défaut : 10 s). Expiration à 3 ×. */
   routeAdvertIntervalMs?: number;
   /** Nombre maximal de sauts d'un message ; c'est aussi la distance « infinie » (défaut : 16). */
