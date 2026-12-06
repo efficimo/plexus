@@ -2,8 +2,9 @@ import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
 import * as z from "zod/mini";
 import { defineChannel } from "../../src/api/channel.js";
-import type { Mesh } from "../../src/api/Mesh.js";
+import { INVALID, type Mesh, NO_HANDLER } from "../../src/api/Mesh.js";
 import { PlexusValidationError } from "../../src/api/schema.js";
+import { type PlexusRemoteError, PlexusStateError } from "../../src/errors.js";
 import { PlexusIdentity } from "../../src/identity/PlexusIdentity.js";
 import { MemoryLobby } from "../../src/lobby/MemoryLobby.js";
 import { Plexus } from "../../src/Plexus.js";
@@ -156,5 +157,108 @@ describe("Portées d'un utilisateur", () => {
     laptop.channel(Note).handle(() => "laptop");
     phone.channel(Note).handle(() => "phone");
     assert.ok(["laptop", "phone"].includes(await bob.channel(Note).request({ q: "?" })));
+  });
+});
+
+describe("Handlers par pair", () => {
+  let w: ReturnType<typeof world>;
+  afterEach(async () => {
+    await w.teardown();
+  });
+
+  it("nœud > utilisateur > tous > NO_HANDLER ; un seul par type et par portée", async () => {
+    w = world();
+    const bobKey = await PlexusIdentity.generate({ exportable: true });
+    const alice = await w.connect("alice");
+    const laptop = await w.connect("bob", bobKey);
+    const phone = await w.connect("bob", bobKey);
+    const carol = await w.connect("carol");
+    await waitFor(
+      () =>
+        [laptop, phone, carol].every((m) => peerOf(alice, m) && peerOf(m, alice)) &&
+        userOf(alice, bobKey.nodeId)?.nodes.getValue().length === 2,
+      { label: "tous reliés à alice" },
+    );
+    const target = alice.me.nodeId;
+    const ask = (mesh: Mesh) =>
+      mesh.request(target, "who").catch((error: PlexusRemoteError) => error.payload);
+
+    const seen: object[] = [];
+    alice.handle("who", () => "tous");
+    const bob = userOf(alice, bobKey.nodeId);
+    bob?.handle("who", (request) => {
+      seen.push(request);
+      return "bob";
+    });
+    const forLaptop = peerOf(alice, laptop)?.handle("who", (request) => {
+      seen.push(request);
+      return "portable";
+    });
+
+    assert.equal(await ask(laptop), "portable");
+    assert.equal(await ask(phone), "bob");
+    assert.equal(await ask(carol), "tous");
+    // La forme de la portée : sans `from` pour un nœud, avec pour un utilisateur.
+    assert.deepEqual(Object.keys(seen[0] ?? {}).sort(), ["body", "route", "type"]);
+    assert.deepEqual(Object.keys(seen[1] ?? {}).sort(), ["body", "from", "route", "type"]);
+
+    assert.throws(() => peerOf(alice, laptop)?.handle("who", () => 0), PlexusStateError);
+    assert.throws(() => bob?.handle("who", () => 0), PlexusStateError);
+
+    forLaptop?.unsubscribe();
+    assert.equal(await ask(laptop), "bob");
+    assert.deepEqual(await ask(carol), "tous");
+    assert.deepEqual(
+      await carol.request(target, "autre").catch((e: PlexusRemoteError) => e.payload),
+      {
+        error: NO_HANDLER,
+        type: "autre",
+      },
+    );
+  });
+
+  it("peer.channel(C).handle et user.channel(C).handle : contrôles et forme de la portée", async () => {
+    w = world();
+    const alice = await w.connect("alice");
+    const bob = await w.connect("bob");
+    const carol = await w.connect("carol");
+    await waitFor(() => [bob, carol].every((m) => peerOf(alice, m) && peerOf(m, alice)), {
+      label: "liens",
+    });
+    const errors: object[] = [];
+    alice.channel(Note).handle(({ body }) => `tous : ${body.q}`);
+    peerOf(alice, bob)
+      ?.channel(Note)
+      .handle(({ body }) => `bob : ${body.q}`)
+      .catch((error) => error.kind !== "dropped" && errors.push(error.message));
+    userOf(alice, carol.me.user.userId)
+      ?.channel(Note)
+      .handle(({ from, body }) => `${from.nodeId === carol.me.nodeId ? "carol" : "?"} : ${body.q}`);
+
+    assert.equal(await bob.channel(Note).request(alice.me.nodeId, { q: "a" }), "bob : a");
+    assert.equal(await carol.channel(Note).request(alice.me.nodeId, { q: "b" }), "carol : b");
+
+    // Un corps refusé : INVALID, et le message à la forme du canal avec un pair dans `catch`.
+    const failure = await bob.request(alice.me.nodeId, "note", { q: 1 }).catch((e) => e);
+    assert.deepEqual((failure as PlexusRemoteError).payload, { error: INVALID, type: "note" });
+    await waitFor(() => errors.length === 1, { label: "invalid" });
+    assert.deepEqual(Object.keys(errors[0] ?? {}).sort(), ["body", "route"]);
+  });
+
+  it("mesh.channel(C).handle : les erreurs portent le message du canal, sans type", async () => {
+    w = world();
+    const alice = await w.connect("alice");
+    const bob = await w.connect("bob");
+    await waitFor(() => peerOf(alice, bob) !== undefined && peerOf(bob, alice) !== undefined, {
+      label: "lien",
+    });
+    const errors: object[] = [];
+    alice
+      .channel(Note)
+      .handle(() => "ok")
+      .catch((error) => error.kind !== "dropped" && errors.push(error.message));
+    await bob.request(alice.me.nodeId, "note", { q: 1 }).catch(() => undefined);
+    await waitFor(() => errors.length === 1, { label: "invalid" });
+    assert.deepEqual(Object.keys(errors[0] ?? {}).sort(), ["body", "from", "route"]);
   });
 });

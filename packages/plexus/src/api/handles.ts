@@ -21,6 +21,7 @@ import {
   parseRelayedInvite,
   parseRelayedProfile,
 } from "./devices.js";
+import type { Registration } from "./Mesh.js";
 import type { MeshPort } from "./port.js";
 import {
   MessageFeed,
@@ -96,6 +97,15 @@ export interface Peer extends MeshNode {
   ): PeerChannel<M, Q, R>;
   send(type: string, body?: unknown, options?: SendOptions): Promise<void>;
   request<T = unknown>(type: string, body?: unknown, options?: RequestOptions): Promise<T>;
+  /**
+   * Répond aux requêtes `type` de ce nœud seulement : passe avant `user.handle` et `mesh.handle`.
+   * Un seul par type et par nœud. Il reste lié au nœud, même s'il quitte le maillage et revient ;
+   * `.finally` : `unsubscribe` ou la fermeture du maillage.
+   */
+  handle<T = unknown, R = unknown>(
+    type: string,
+    handler: (request: PeerMessage<T>) => R | Promise<R>,
+  ): MessageSubscription<PeerMessage<T>>;
 }
 
 /** Un utilisateur et ses appareils. */
@@ -123,7 +133,22 @@ export interface User {
    * (`PlexusStateError`).
    */
   request<T = unknown>(type: string, body?: unknown, options?: RequestOptions): Promise<T>;
+  /**
+   * Répond aux requêtes `type` de chacun de ses nœuds, y compris ceux qui le rejoignent ensuite :
+   * passe avant `mesh.handle`, après `peer.handle`. Un seul par type et par utilisateur.
+   */
+  handle<T = unknown, R = unknown>(
+    type: string,
+    handler: (request: Message<T>) => R | Promise<R>,
+  ): MessageSubscription<Message<T>>;
 }
+
+/** Enregistre un handler auprès du `Mesh` (`Mesh.register`, sans options de type). */
+export type Register = (
+  type: string,
+  handler: (message: never) => unknown,
+  registration: Registration,
+) => MessageSubscription<unknown>;
 
 /** L'utilisateur local : ce que seul le détenteur de la clé utilisateur peut faire. */
 export interface MyUser extends User {
@@ -210,11 +235,27 @@ export class PeerHandle implements Peer {
         ...this.target(peerChannelShape),
         send: this.send.bind(this),
         request: this.request.bind(this),
+        handle: (type, handler, registration) =>
+          this.directory.register(type, handler, { ...registration, scope: this.scope }),
       },
       contract as ChannelContract<unknown, unknown, unknown>,
       defaults,
       this.directory.report,
     ) as unknown as PeerChannel<M, Q, R>;
+  }
+
+  handle<T = unknown, R = unknown>(
+    type: string,
+    handler: (request: PeerMessage<T>) => R | Promise<R>,
+  ): MessageSubscription<PeerMessage<T>> {
+    return this.directory.register(type, handler, {
+      scope: this.scope,
+      shape: peerShape,
+    }) as MessageSubscription<PeerMessage<T>>;
+  }
+
+  private get scope() {
+    return { node: this.nodeId };
   }
 
   private target(shape: (message: Message) => unknown) {
@@ -283,11 +324,26 @@ export class UserHandle implements User {
         ...this.target(channelShape),
         send: this.send.bind(this),
         request: this.request.bind(this),
+        handle: (type, handler, registration) =>
+          this.directory.register(type, handler, { ...registration, scope: this.scope }),
       },
       contract as ChannelContract<unknown, unknown, unknown>,
       defaults,
       this.directory.report,
     ) as unknown as UserChannel<M, Q, R>;
+  }
+
+  handle<T = unknown, R = unknown>(
+    type: string,
+    handler: (request: Message<T>) => R | Promise<R>,
+  ): MessageSubscription<Message<T>> {
+    return this.directory.register(type, handler, { scope: this.scope }) as MessageSubscription<
+      Message<T>
+    >;
+  }
+
+  private get scope() {
+    return { user: this.userId };
   }
 
   /** Les messages de `mesh` dont l'émetteur est l'un de ses nœuds, présents ou à venir. */
@@ -410,6 +466,10 @@ export class Directory {
     readonly report: Report = () => undefined,
     /** Tous les messages reçus (`mesh.subscribe`) : la source des portées d'un utilisateur. */
     readonly feed: MessageFeed = new MessageFeed(report),
+    /** Où enregistrer les handlers d'un pair ou d'un utilisateur. */
+    readonly register: Register = () => {
+      throw new PlexusStateError("This directory cannot register handlers");
+    },
   ) {
     this.myUser = new MyUserHandle(port.userId, port.user.profile.metadata, this, port, keyHolder);
     this.me = { nodeId: port.nodeId, user: this.myUser, role };
