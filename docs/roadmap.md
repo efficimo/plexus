@@ -10,9 +10,9 @@ Conception retenue : « Plusieurs onglets » dans [la proposition d'API](./api-p
 L'élection par `ANNOUNCE`, horodatage et `GATEWAY_HEARTBEAT` envisagée ici est remplacée par un
 verrou Web Locks, que le navigateur libère seul à la fermeture ou au plantage de l'onglet.
 
-- Rôles d'onglet : `gateway`, `satellite` ; échanges par `BroadcastChannel`.
-- Passation : le nouveau gateway rouvre le nœud avec la même clé ; passation préventive sur
-  `visibilitychange=hidden`, en option.
+- Rôles d'onglet, échanges par `BroadcastChannel` et passation : livrés (étape 7).
+- Passation préventive sur `visibilitychange=hidden` : écartée tant qu'un onglet caché garde son
+  nœud ; à revoir si un navigateur gèle les onglets cachés sans libérer leurs verrous.
 - Piste : garder un instantané de la table de routage (`localStorage`) pour pré-alimenter celle
   du nouveau gateway.
 

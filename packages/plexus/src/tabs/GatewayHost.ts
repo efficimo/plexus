@@ -181,6 +181,7 @@ export class GatewayHost {
   private snapshot(): NodeSnapshot {
     return {
       nodeId: this.plexus.nodeId,
+      tabId: this.options.tabId,
       user: this.plexus.user,
       nodes: this.plexus.nodes.getValue(),
       users: this.plexus.users.getValue(),

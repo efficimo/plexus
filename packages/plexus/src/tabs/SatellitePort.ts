@@ -59,27 +59,24 @@ export class SatellitePort implements MeshPort {
   >();
   private closed = false;
 
+  private readonly watch = new AbortController();
+
   /**
-   * Rejoint le gateway du navigateur : garde le verrou de l'onglet (le gateway sait ainsi quand il
-   * se ferme), puis attend l'instantané du nœud.
+   * Rejoint le gateway du navigateur : attend l'instantané du nœud, puis surveille le verrou de
+   * l'onglet qui le porte. L'onglet appelant garde déjà le sien (le gateway sait ainsi quand il se
+   * ferme). `onLost` : l'onglet du gateway a disparu, ce port ne sert plus.
    */
   static async connect(
     environment: TabEnvironment,
-    options: { namespace: string; tabId: string; startedAt: number; timeoutMs: number },
+    options: {
+      namespace: string;
+      tabId: string;
+      startedAt: number;
+      timeoutMs: number;
+      onLost(): void;
+    },
   ): Promise<SatellitePort> {
     const { namespace, tabId } = options;
-    let release!: () => void;
-    const released = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    await new Promise<void>((granted, refused) => {
-      environment
-        .lock(`${namespace}-tab-${tabId}`, {}, () => {
-          granted();
-          return released;
-        })
-        .catch(refused);
-    });
     const channel = environment.channel(`${namespace}-tabs`);
     try {
       const snapshot = await new Promise<NodeSnapshot>((resolve, reject) => {
@@ -98,10 +95,16 @@ export class SatellitePort implements MeshPort {
         });
         hello();
       });
-      return new SatellitePort(channel, tabId, snapshot, release);
+      const port = new SatellitePort(channel, tabId, snapshot, options.onLost);
+      // Obtenir le verrou de l'onglet du gateway, c'est le savoir fermé.
+      environment
+        .lock(`${namespace}-tab-${snapshot.tabId}`, { signal: port.watch.signal }, () =>
+          port.lose(),
+        )
+        .catch(() => undefined);
+      return port;
     } catch (error) {
       channel.close();
-      release();
       throw error;
     }
   }
@@ -110,7 +113,7 @@ export class SatellitePort implements MeshPort {
     private readonly channel: TabChannel,
     private readonly tabId: string,
     snapshot: NodeSnapshot,
-    private readonly release: () => void,
+    private readonly onLost: () => void,
   ) {
     this.currentUser = snapshot.user;
     this.nodes = new ObservableValue(snapshot.nodes);
@@ -159,12 +162,23 @@ export class SatellitePort implements MeshPort {
   async leave(): Promise<void> {
     if (this.closed) return;
     this.post({ kind: "bye", from: this.tabId });
+    this.shutdown("The tab left before the operation completed");
+  }
+
+  /** L'onglet du gateway a disparu : ce qu'il faisait pour cet onglet ne reviendra pas. */
+  private lose(): void {
+    if (this.closed) return;
+    this.shutdown("The tab holding this browser's node closed before the operation completed");
+    this.onLost();
+  }
+
+  private shutdown(reason: string): void {
     this.closed = true;
+    this.watch.abort();
     this.channel.close();
-    this.release();
     for (const [id, pending] of this.pending) {
       this.pending.delete(id);
-      pending.reject(new PlexusStateError("The tab left before the operation completed"));
+      pending.reject(new PlexusStateError(reason));
     }
   }
 

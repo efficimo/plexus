@@ -293,8 +293,7 @@ un `nodeId`, un jeu de connexions WebRTC. Un onglet porte le nœud (le **gateway
   voient le même nœud revenir et remplacent l'ancien lien, comme pour un onglet rechargé. Les
   satellites redéclarent leurs canaux et reçoivent un nouvel instantané ; les poignées (`Peer`,
   `User`, `Me`) restent les mêmes objets. Une requête en vol à ce moment-là échoue explicitement
-  (`PlexusStateError`), elle n'est ni rejouée ni perdue en silence. Passation préventive sur
-  `visibilitychange` en option.
+  (`PlexusStateError`), elle n'est ni rejouée ni perdue en silence.
 - **Une clé de nœud par navigateur** (`<namespace>-node`), au lieu d'une par onglet : le passage
   au gateway change une fois le `nodeId` des onglets, pas le `userId`. Un appareil invité se
   recertifie seul, par sa délégation.
@@ -420,7 +419,7 @@ montre que nos interfaces (`subscribe`, `getValue`), l'application n'a pas à l'
       livré ;
    2. élection, gateway et satellites, registre des canaux par onglet, clé de nœud par
       navigateur, `me.role`, `tabs: "independent"` — livré ;
-   3. passation, requêtes en vol qui échouent explicitement, `visibilitychange`, démo.
+   3. passation, requêtes en vol qui échouent explicitement, démo — livré.
 
 Les étapes 1 à 5 ont été livrées ensemble, la 6 à part ; la 7 est testée avec plusieurs onglets
 simulés dans un même processus.
@@ -450,8 +449,15 @@ simulés dans un même processus.
   satellite est refusée : le navigateur a déjà son nœud et son utilisateur.
 - **Invitation créée dans un satellite** : le gateway retient son secret et lui remet sa
   présentation ; les autres requêtes `plexus:*` vont au gateway.
-- **Jusqu'à la passation** (PR suivante), la fermeture de l'onglet qui porte le nœud laisse les
-  autres sans nœud ; l'onglet ouvert ensuite le reprend, avec le même `nodeId`.
+- **Passation** : chaque onglet garde son propre verrou (`<namespace>-tab-<id>`) ; un satellite
+  attend celui de l'onglet gateway, et l'obtenir lui dit que cet onglet a disparu, fermé ou
+  planté. Il tente alors le verrou du gateway : le premier à l'obtenir rouvre le nœud, les
+  autres repassent par lui. Une opération lancée pendant la reprise l'attend au lieu d'échouer.
+  Un onglet sans la clé utilisateur refuse de reprendre (il en créerait une autre) et le signale
+  dans `diagnostics.errors`.
+- **Pas de passation préventive sur `visibilitychange`** : un onglet caché garde son nœud, ses
+  liens WebRTC et ses verrous ; le navigateur ne libère le verrou qu'à la fermeture ou au gel de
+  l'onglet, et la passation suit alors d'elle-même.
 - **`exportBackup` et `connect({ restore })`** sont arrivés à l'étape 2, avant le reste de
   l'étape 6 : la démo en avait besoin pour garder sa sauvegarde.
 - **Invitation : un jeton, pas un lien.** `inviteDevice` retourne `{ token, expiresAt }` ;
