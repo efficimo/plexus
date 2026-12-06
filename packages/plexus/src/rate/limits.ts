@@ -23,6 +23,11 @@ export interface RateLimits {
   strangerMs: number;
   /** Un relais laisse passer, pour chaque origine, `relayFactor × perOrigin.messages`. */
   relayFactor: number;
+  /**
+   * File de l'émetteur : un envoi attend que les limites annoncées par ses pairs le laissent
+   * partir ; au-delà de `maxPending` envois en attente ou de `maxWaitMs`, `PlexusRateLimitError`.
+   */
+  queue: { maxPending: number; maxWaitMs: number };
 }
 
 export type RatePreset = "balanced" | "strict" | "trusted" | "realtime";
@@ -45,6 +50,7 @@ export const RATE_PRESETS: Readonly<Record<RatePreset, Readonly<RateLimits>>> = 
     strangers: { messages: 200 },
     strangerMs: 5 * MINUTE,
     relayFactor: 4,
+    queue: { maxPending: 1_000, maxWaitMs: 5_000 },
   },
   /** Un réseau public, où n'importe qui peut entrer. */
   strict: {
@@ -53,6 +59,7 @@ export const RATE_PRESETS: Readonly<Record<RatePreset, Readonly<RateLimits>>> = 
     strangers: { messages: 50 },
     strangerMs: 15 * MINUTE,
     relayFactor: 4,
+    queue: { maxPending: 1_000, maxWaitMs: 5_000 },
   },
   /** Une équipe fermée : `accept` filtre déjà à l'entrée. Les étrangers restent bridés. */
   trusted: {
@@ -61,6 +68,7 @@ export const RATE_PRESETS: Readonly<Record<RatePreset, Readonly<RateLimits>>> = 
     strangers: { messages: 50 },
     strangerMs: 5 * MINUTE,
     relayFactor: 4,
+    queue: { maxPending: 1_000, maxWaitMs: 5_000 },
   },
   /** Curseurs, jeu, télémétrie à haute fréquence. */
   realtime: {
@@ -69,6 +77,7 @@ export const RATE_PRESETS: Readonly<Record<RatePreset, Readonly<RateLimits>>> = 
     strangers: { messages: 200 },
     strangerMs: 5 * MINUTE,
     relayFactor: 4,
+    queue: { maxPending: 1_000, maxWaitMs: 5_000 },
   },
 };
 

@@ -3,6 +3,7 @@ import {
   PlexusIdentityError,
   PlexusInviteError,
   PlexusNoRouteError,
+  PlexusRateLimitError,
   PlexusRemoteError,
   PlexusStateError,
   PlexusTimeoutError,
@@ -33,12 +34,13 @@ export interface WireError {
   requestId?: string;
   payload?: unknown;
   nodeId?: string;
+  retryAfter?: number;
 }
 
 export function toWireError(error: unknown): WireError {
   if (!(error instanceof Error)) return { name: "Error", message: String(error) };
-  const { requestId, payload, nodeId } = error as Partial<WireError>;
-  return { name: error.name, message: error.message, requestId, payload, nodeId };
+  const { requestId, payload, nodeId, retryAfter } = error as Partial<WireError>;
+  return { name: error.name, message: error.message, requestId, payload, nodeId, retryAfter };
 }
 
 export function fromWireError(wire: WireError): Error {
@@ -52,6 +54,9 @@ export function fromWireError(wire: WireError): Error {
       break;
     case "PlexusNoRouteError":
       error = new PlexusNoRouteError(wire.nodeId ?? "");
+      break;
+    case "PlexusRateLimitError":
+      error = new PlexusRateLimitError(wire.retryAfter ?? 0, wire.message);
       break;
     case "PlexusStateError":
       error = new PlexusStateError(wire.message);

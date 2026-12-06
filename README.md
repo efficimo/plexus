@@ -99,7 +99,8 @@ each one reaches the opposite node through a relay (`relayé`, `via …`).
 | Relays sign their passage; signed list of nodes to avoid, checked on arrival               | ✅         |
 | Signed end-to-end acknowledgements, neighbour reputation (black-hole defence)              | ⏳ planned |
 | Rate limits per direct neighbour and per sending user, presets, Sybil bucket               | ✅         |
-| Announced limits, sending queue, per-type and per-peer overrides                           | ⏳ planned |
+| Announced limits and sending queue: an honest sender is never refused                      | ✅         |
+| Per-type and per-peer rate overrides                                                       | ⏳ planned |
 | One node per browser, shared by its tabs (Web Locks election)                              | ✅         |
 | Gateway handover when the tab holding the node closes                                      | ✅         |
 | Message errors per stream: `subscribe(…).catch(…).finally(…)`                              | ✅         |
@@ -313,8 +314,22 @@ await Plexus.connect(lobby, { limits: { rate: false } }); // no limit at all
   `.catch` with `kind: "dropped"`); a request fails for the caller with
   `{ error: "RATE_LIMITED", retryAfter }`, as long as answering does not amplify a flood.
 
-Announcing limits, a sending queue, per-type and per-peer overrides are designed in
-[`docs/rate-limit.md`](docs/rate-limit.md) and come next.
+Each node also **announces** its limits: per user in its signed route advert (a relay cannot
+change them), per link in a `limits` frame when the link opens. `send`, `broadcast` and `request`
+then wait in a **sending queue** until the limits of the destination and of the next hop let them
+go, slightly under what was announced, instead of being refused there. The queue is bounded
+(`queue.maxPending`, `queue.maxWaitMs`); beyond it, the call fails locally:
+
+```typescript
+try {
+  await peer.send("CURSOR", position);
+} catch (error) {
+  if (error instanceof PlexusRateLimitError) slowDown(error.retryAfter);
+}
+```
+
+Per-type and per-peer overrides are designed in [`docs/rate-limit.md`](docs/rate-limit.md) and
+come next.
 
 #### Nodes to avoid, accountable relays
 

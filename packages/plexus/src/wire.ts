@@ -18,6 +18,16 @@ const id = () => z.string().check(z.minLength(1), z.maxLength(128));
 const signature = () => text(256);
 const timestamp = () => z.number();
 const count = () => z.int().check(z.minimum(0));
+/** Un débit annoncé : strictement positif, borné. */
+const rate = () => z.number().check(z.gt(0), z.lte(1_000_000_000));
+
+/** Débit d'un seau à jetons annoncé à un pair (`RateLimits`). */
+export const AnnouncedRateSchema = z.object({ messages: rate(), burst: z.optional(rate()) });
+
+/** Limites qu'un nœud annonce à tout le maillage, dans son annonce de route signée. */
+export const AnnouncedLimitsSchema = z.object({
+  perOrigin: z.object({ messages: rate(), burst: z.optional(rate()), broadcasts: rate() }),
+});
 
 function metadataSize(metadata: Record<string, unknown>): number {
   return new TextEncoder().encode(JSON.stringify(metadata)).byteLength;
@@ -135,6 +145,8 @@ export const RouteAdvertSchema = z.object({
   publicKey: PublicKeyJwkSchema,
   /** Croissant pour une même destination, y compris d'un redémarrage à l'autre. */
   seq: z.number(),
+  /** Débit que la destination accepte de chaque utilisateur : l'émetteur règle le sien dessus. */
+  limits: z.optional(AnnouncedLimitsSchema),
   issuedAt: timestamp(),
   signature: signature(),
 });
@@ -154,6 +166,12 @@ export const ControlFrameSchema = z.discriminatedUnion("control", [
   z.object({
     control: z.literal("withdraw"),
     nodeIds: z.array(id()).check(z.maxLength(MAX_ROUTES_PER_FRAME)),
+  }),
+  /** À l'ouverture du lien : ce que ce voisin accepte de moi, propre à ce lien. */
+  z.object({
+    control: z.literal("limits"),
+    perLink: z.object({ messages: rate(), burst: z.optional(rate()), bytes: rate() }),
+    broadcasts: AnnouncedRateSchema,
   }),
 ]);
 
