@@ -1,6 +1,7 @@
 # Carnet des utilisateurs vus
 
-> Conception, pas encore implémentée. Voir aussi la [feuille de route](./roadmap.md) (reprise du
+> Conception. L'étape 1 du [découpage](#découpage-proposé) (carnet en mémoire) est implémentée.
+> Voir aussi la [feuille de route](./roadmap.md) (reprise du
 > gateway) et le [modèle de menace](./threat-model.md) (Sybil).
 
 ## Le problème
@@ -33,12 +34,12 @@ routage.
 
 ## Le principe
 
-- **Des utilisateurs, pas des routes.** Le carnet garde, par `userId`, le dernier `PlexusUser`
-  vérifié (certificat d'un de ses nœuds et profil signé) et l'instant où on l'a vu en ligne. Il
-  n'entre jamais dans le `Router` : ni `nextHop`, ni `seq`, ni règle `lost` à respecter.
-- **Rien n'est cru sur parole au chargement.** Un `PlexusUser` se vérifie seul :
-  `UserVerifier.verify(user, user.certificate.nodeId)` contrôle les empreintes et les deux
-  signatures. Une entrée qui échoue (base modifiée à la main, format ancien) est ignorée et
+- **Des utilisateurs, pas des routes.** Le carnet garde, par `userId`, le dernier profil signé
+  vu et l'instant où on l'a vu en ligne. Il n'entre jamais dans le `Router` : ni `nextHop`, ni
+  `seq`, ni règle `lost` à respecter.
+- **Rien n'est cru sur parole au chargement.** Un profil se vérifie seul, sans certificat de
+  nœud : `verifyProfile` contrôle que `userId` est l'empreinte de `userPublicKey` et que le
+  profil est signé par cette clé. `UserEntry.profile` le fournit. Une entrée qui échoue (base modifiée à la main, format ancien) est ignorée et
   effacée.
 - **Séparé de `users`.** `users` et `peers` gardent leur sens, « joignable maintenant » : une
   application qui écrit à un `Peer` ne doit pas tomber sur un nœud hors ligne. Le carnet est une
@@ -52,7 +53,7 @@ Une seule entrée `@efficimo/cache`, base `<namespace>-seen`, clé `users` :
 
 ```ts
 interface SeenRecord {
-  user: PlexusUser; // certificat d'un de ses nœuds + profil le plus récent vu
+  profile: UserProfile; // profil le plus récent vu, signé par la clé de l'utilisateur
   lastSeen: number; // dernier instant où l'un de ses nœuds était dans `nodes`
   direct: boolean; // l'un de ses nœuds a été un pair direct de ce navigateur
 }

@@ -33,4 +33,5 @@ export {
   MAX_METADATA_BYTES,
   signProfile,
   UserVerifier,
+  verifyProfile,
 } from "./user.js";

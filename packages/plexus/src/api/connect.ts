@@ -20,6 +20,7 @@ import type { PlexusConfig } from "../types.js";
 import { DeviceDelegationSchema, PlexusUserSchema } from "../wire.js";
 import { certifyByDelegation, redeemInvite } from "./devices.js";
 import { Mesh, type StorageModes } from "./Mesh.js";
+import type { SeenOptions } from "./seen.js";
 
 export interface ConnectIdentityOptions {
   /** Clé utilisateur déjà chargée. Défaut : rechargée, ou créée (exportable) et rangée. */
@@ -60,6 +61,11 @@ export interface ConnectOptions {
   accept?: PlexusConfig["acceptPeer"];
   /** Nœuds à éviter par défaut pour chaque envoi. */
   avoid?: string[];
+  /**
+   * Carnet des utilisateurs vus (`mesh.seen`). Défaut : actif, 500 utilisateurs, 30 jours.
+   * `false` : `seen` ne contient que les utilisateurs en ligne.
+   */
+  seen?: false | SeenOptions;
   /** Un `PeerTransport`, ou les serveurs ICE du transport WebRTC par défaut. */
   transport?: PeerTransport | { iceServers?: RTCIceServer[] };
   /**
@@ -204,6 +210,7 @@ export async function connect(lobby: Lobby, options: ConnectOptions = {}): Promi
     const mesh = new Mesh(node.plexus, {
       userIdentity: node.userIdentity,
       avoid: options.avoid,
+      seen: options.seen,
       storage: node.storage,
     });
     await node.plexus.join();
@@ -299,6 +306,7 @@ async function connectTab(
   return new Mesh(opened, {
     userIdentity: keys.userIdentity,
     avoid: options.avoid,
+    seen: options.seen,
     storage: keys.storage,
     tabs: opened.link,
     plexus: () => opened.plexus,
