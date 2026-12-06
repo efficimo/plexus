@@ -162,7 +162,7 @@ function world() {
   return {
     async connect(
       name: string,
-      options: Pick<ConnectOptions, "seen"> & {
+      options: Pick<ConnectOptions, "seen" | "limits"> & {
         node?: PlexusIdentity;
         identity?: ConnectOptions["identity"];
       } = {},
@@ -273,6 +273,32 @@ describe("Carnet rangé", () => {
     const again = await w.connect("alice", { node, identity: browser });
     await new Promise((resolve) => setTimeout(resolve, 100));
     assert.equal(seenOf(again, bob), undefined);
+  });
+
+  it("rend au nœud, après un redémarrage, la confiance acquise par un lien", async () => {
+    w = world();
+    const browser = { store: "auto" as const, namespace: `ns-${crypto.randomUUID()}` };
+    const node = await PlexusIdentity.generate();
+    const limits = { rate: { strangerMs: 100 } };
+    type Port = { knownUsers?: Set<string>; plexus?: { knownUsers: Set<string> } };
+    const known = (mesh: Mesh) => {
+      const port = (mesh as unknown as { port: Port }).port;
+      return port.knownUsers ?? port.plexus?.knownUsers ?? new Set<string>();
+    };
+    const alice = await w.connect("alice", { node, identity: browser, limits });
+    const bob = await w.connect("bob");
+    await waitFor(() => known(alice).has(bob.me.user.userId), {
+      label: "confiance acquise, rendue au nœud",
+    });
+    await bob.close();
+    await alice.close();
+
+    const reopened = await w.connect("alice", { node, identity: browser, limits });
+    await waitFor(() => known(reopened).has(bob.me.user.userId), {
+      label: "confiance relue du carnet",
+    });
+    await reopened.forget(bob.me.user.userId);
+    assert.equal(known(reopened).has(bob.me.user.userId), false, "oubliée avec l'utilisateur");
   });
 
   it("écarte au chargement une entrée modifiée", async () => {

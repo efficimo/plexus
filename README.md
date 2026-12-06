@@ -313,7 +313,8 @@ await Plexus.connect(lobby, { limits: { rate: false } }); // no limit at all
   every hop, so a flood stops at the first one), relayed traffic (`relayFactor` × the limit), and
   requests in progress.
 - **Strangers** — users none of whose nodes has been a direct peer for `strangerMs` — also share
-  one common bucket: a thousand fake identities get one small budget between them.
+  one common bucket: a thousand fake identities get one small budget between them. That trust
+  (`trusted` in `plexus.users`) is kept in the seen book and given back to the node on restart.
 - Over the limit, a message is dropped with the reason `rateLimited` (`diagnostics.dropped`, and
   `.catch` with `kind: "dropped"`); a request fails for the caller with
   `{ error: "RATE_LIMITED", retryAfter }`, as long as answering does not amplify a flood.

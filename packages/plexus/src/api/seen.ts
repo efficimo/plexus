@@ -28,6 +28,11 @@ export interface SeenRecord {
   lastSeen: number;
   /** L'un de ses nœuds a été pair direct de ce nœud. */
   direct: boolean;
+  /**
+   * Confiance acquise : l'un de ses nœuds a été pair direct pendant `rate.strangerMs`. Rendue au
+   * nœud au démarrage (`setKnownUsers`) : il n'est plus étranger. Absent des anciens carnets.
+   */
+  trusted?: boolean;
 }
 
 const DAY = 24 * 60 * 60_000;
@@ -66,8 +71,11 @@ export class SeenBook {
         : { ...SEEN_DEFAULTS, ...definedOnly(options) };
   }
 
-  /** Nouvel état du maillage : `users` et `nodes` du nœud. */
-  observe(users: Record<string, UserEntry>, nodes: Record<string, NodeEntry>): void {
+  /**
+   * Nouvel état du maillage : `users` et `nodes` du nœud. Vrai si un utilisateur vient d'acquérir
+   * la confiance (`trusted`) : le carnet mérite d'être rangé.
+   */
+  observe(users: Record<string, UserEntry>, nodes: Record<string, NodeEntry>): boolean {
     this.last = { users, nodes };
     const at = this.now();
     const self = this.self();
@@ -76,6 +84,7 @@ export class SeenBook {
       if (node.state === "connected") direct.add(node.userId);
     }
     const online = new Set<string>();
+    let gained = false;
     for (const entry of Object.values(users)) {
       if (entry.userId === self) continue;
       online.add(entry.userId);
@@ -85,8 +94,14 @@ export class SeenBook {
           profile: entry.profile,
           lastSeen: at,
           direct: direct.has(entry.userId),
+          ...(entry.trusted && { trusted: true }),
         });
+        gained ||= entry.trusted === true;
         continue;
+      }
+      if (entry.trusted && !record.trusted) {
+        record.trusted = true;
+        gained = true;
       }
       if (entry.profile.issuedAt > record.profile.issuedAt) record.profile = entry.profile;
       record.lastSeen = at;
@@ -100,6 +115,12 @@ export class SeenBook {
     this.online = online;
     this.prune(at);
     this.publish();
+    return gained;
+  }
+
+  /** Les utilisateurs dont la confiance est acquise, pour `setKnownUsers`. */
+  trusted(): string[] {
+    return [...this.records].filter(([, record]) => record.trusted).map(([userId]) => userId);
   }
 
   /** Oublie un utilisateur, ou tout le carnet. Un utilisateur en ligne y revient aussitôt. */
@@ -126,6 +147,7 @@ export class SeenBook {
       if (saved.profile.issuedAt > record.profile.issuedAt) record.profile = saved.profile;
       if (!this.online.has(userId)) record.lastSeen = Math.max(record.lastSeen, saved.lastSeen);
       record.direct ||= saved.direct;
+      if (saved.trusted) record.trusted = true;
     }
     this.prune(this.now());
     this.publish();

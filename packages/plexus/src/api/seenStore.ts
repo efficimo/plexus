@@ -108,8 +108,13 @@ export class SeenSync {
 
 async function readRecord(entry: unknown): Promise<SeenRecord | undefined> {
   if (typeof entry !== "object" || entry === null) return undefined;
-  const { profile, lastSeen, direct } = entry as Partial<SeenRecord>;
+  const { profile, lastSeen, direct, trusted } = entry as Partial<SeenRecord>;
   if (typeof lastSeen !== "number" || !Number.isFinite(lastSeen)) return undefined;
   if (!(await verifyProfile(profile))) return undefined;
-  return { profile: profile as SeenRecord["profile"], lastSeen, direct: direct === true };
+  return {
+    profile: profile as SeenRecord["profile"],
+    lastSeen,
+    direct: direct === true,
+    ...(trusted === true && { trusted: true }),
+  };
 }
