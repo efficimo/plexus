@@ -74,8 +74,17 @@ export interface PlexusConfig {
    * (`createPlexusUser`). Le `userId` est l'empreinte de cette clé.
    */
   user: PlexusUser;
-  /** Lobby d'amorçage (`HttpLobby.create`, `MemoryLobby.create`, `MultiLobby.create`…). Son rythme est dans ses options. */
-  lobby: Lobby;
+  /**
+   * Lobby d'amorçage (`HttpLobby.create`, `MemoryLobby.create`, `MultiLobby.create`…). Son rythme
+   * est dans ses options. Facultatif : sans lui, le nœud rejoint le maillage par un premier lien
+   * ouvert autrement, puis se relie aux autres par le maillage.
+   */
+  lobby?: Lobby;
+  /**
+   * Proposer des liens directs par le maillage (`plexus:signal`), aux nœuds que l'on joint déjà
+   * par relais, sans passer par le lobby (défaut : `true`).
+   */
+  meshSignaling?: boolean;
   /** Fabrique de liens directs (défaut : `WebRtcTransport` avec `iceServers`). */
   transport?: PeerTransport;
   /** Serveurs ICE du `WebRtcTransport` par défaut. Ignoré si `transport` est fourni. */

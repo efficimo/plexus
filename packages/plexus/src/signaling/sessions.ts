@@ -6,7 +6,8 @@ import type { SignalCarrier } from "./carrier.js";
 /** Le pair d'une session, vérifié. */
 export interface Remote {
   nodeId: string;
-  instanceId: string;
+  /** Signée par le pair dans son offre ou sa réponse ; inconnue avant pour un candidat du maillage. */
+  instanceId?: string;
   publicKey: PublicKeyJwk;
   user: PlexusUser;
 }

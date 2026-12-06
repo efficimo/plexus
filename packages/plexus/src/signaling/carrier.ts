@@ -41,12 +41,36 @@ export class LobbyCarrier implements SignalCarrier {
 }
 
 /**
+ * Le maillage comme porteur : un message adressé `plexus:signal`, chiffré de bout en bout. Les
+ * relais ne voient pas le SDP, donc pas les adresses des candidats.
+ */
+export class MeshCarrier implements SignalCarrier {
+  readonly name = "mesh";
+  readonly incoming: ReadonlyObservable<unknown>;
+  private readonly incoming$ = new Observable<unknown>();
+
+  constructor(private readonly emit: (message: SignalMessage) => Promise<void>) {
+    this.incoming = this.incoming$;
+  }
+
+  send(message: SignalMessage): Promise<void> {
+    return this.emit(message);
+  }
+
+  /** Un signal reçu par le maillage, d'un émetteur déjà vérifié (`stamps.from`). */
+  receive(message: unknown): void {
+    this.incoming$.next(message);
+  }
+}
+
+/**
  * Un nœud à qui proposer un lien, quelle que soit la source qui l'a fait connaître (présence du
- * lobby, plus tard annonce de route). Sa clé et son utilisateur ont été vérifiés par la source.
+ * lobby, annonce de route). Sa clé et son utilisateur ont été vérifiés par la source.
  */
 export interface Candidate {
   nodeId: string;
-  instanceId: string;
+  /** Connue par sa présence ; sinon apprise de sa réponse. */
+  instanceId?: string;
   publicKey: PublicKeyJwk;
   user: PlexusUser;
   /** Connexions directes qu'il peut encore accepter, s'il l'a dit. */

@@ -28,6 +28,17 @@ describe("RouteAdvert", () => {
     assert.equal(await verifier.verify({ ...advert, user: other }), false);
   });
 
+  it("les places libres sont signées : un relais ne peut ni les changer ni les ajouter", async () => {
+    const identity = await PlexusIdentity.generate();
+    const user = await createPlexusUser(identity, identity);
+    const verifier = new AdvertVerifier();
+    const full = await createAdvert(identity, user, 7, undefined, 0);
+    assert.equal(await verifier.verify(full), true);
+    assert.equal(await verifier.verify({ ...full, freeSlots: 5 }), false);
+    const silent = await createAdvert(identity, user, 8);
+    assert.equal(await verifier.verify({ ...silent, freeSlots: 5 }), false);
+  });
+
   it("rejette une annonce dont l'utilisateur ne certifie pas ce nœud", async () => {
     const identity = await PlexusIdentity.generate();
     const other = await PlexusIdentity.generate();

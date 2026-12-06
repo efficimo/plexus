@@ -42,7 +42,12 @@ import { SendPacer } from "./rate/pacer.js";
 import { AdvertVerifier, createAdvert, type RouteAdvert } from "./routing/advert.js";
 import { type RouteOffer, Router } from "./routing/Router.js";
 import { Scheduler } from "./scheduler/Scheduler.js";
-import { type Candidate, LobbyCarrier, type SignalCarrier } from "./signaling/carrier.js";
+import {
+  type Candidate,
+  LobbyCarrier,
+  MeshCarrier,
+  type SignalCarrier,
+} from "./signaling/carrier.js";
 import { type Session, Sessions } from "./signaling/sessions.js";
 import type { PeerLink, PeerTransport } from "./transport/PeerTransport.js";
 import { WebRtcTransport } from "./transport/WebRtcTransport.js";
@@ -138,6 +143,11 @@ interface LinkLimits {
 
 /** Type réservé : « quelles limites m'appliques-tu ? », posé par un émetteur dont la file attend. */
 export const LIMITS_REQUEST = "plexus:limits";
+/** Type réservé : un signal WebRTC (offre, réponse, refus) porté par le maillage. */
+export const SIGNAL_MESSAGE = "plexus:signal";
+/** Signaux acceptés d'un même nœud par le maillage, par `SIGNAL_WINDOW_MS`. */
+const MAX_SIGNALS_PER_NODE = 8;
+const SIGNAL_WINDOW_MS = 10_000;
 /** Une récidive : `MAX_LINK_STRIKES` secondes de dépassement de la limite par lien dans la fenêtre. */
 const MAX_LINK_STRIKES = 3;
 const STRIKE_WINDOW_MS = 60_000;
@@ -161,9 +171,14 @@ export class Plexus {
    * Rejoint le maillage en quelques lignes : clés utilisateur et de nœud rechargées ou créées,
    * stockage choisi, profil signé, entrée dans le maillage. Chaque décision se remplace par une
    * option. Retourne un `Mesh`, la façade de l'application.
+   *
+   * Sans lobby (`Plexus.connect(options)`), le nœud est seul jusqu'à un premier lien ouvert
+   * autrement ; il se relie ensuite aux autres par le maillage.
    */
-  static connect(lobby: Lobby, options?: ConnectOptions): Promise<Mesh> {
-    return connect(lobby, options);
+  static connect(options?: ConnectOptions): Promise<Mesh>;
+  static connect(lobby: Lobby, options?: ConnectOptions): Promise<Mesh>;
+  static connect(first?: Lobby | ConnectOptions, options?: ConnectOptions): Promise<Mesh> {
+    return isLobby(first) ? connect(first, options) : connect(undefined, first ?? options);
   }
 
   readonly identity: PlexusIdentity;
@@ -220,7 +235,7 @@ export class Plexus {
   /** Erreur interne non fatale (lobby injoignable, message rejeté…). */
   readonly onError: ReadonlyObservable<{ context: string; error: unknown }>;
 
-  private readonly lobby: Lobby;
+  private readonly lobby?: Lobby;
   private readonly transport: PeerTransport;
   private readonly config: ResolvedConfig;
   private readonly scheduler: Scheduler;
@@ -230,7 +245,14 @@ export class Plexus {
   private readonly peers = new Map<string, Peer>();
   /** Connexions en cours d'établissement, quel que soit le porteur de leurs signaux. */
   private readonly sessions = new Sessions();
-  private readonly lobbyCarrier: LobbyCarrier;
+  private readonly lobbyCarrier?: LobbyCarrier;
+  private readonly meshCarrier?: MeshCarrier;
+  /** Signaux reçus par le maillage, par nœud émetteur, dans la fenêtre en cours. */
+  private readonly signalCounts = new ExpiringMap<{ count: number }>({
+    maxEntries: MAX_KNOWN_NODES,
+  });
+  /** Une proposition de liens aux nœuds découverts par l'unique voisin est en cours. */
+  private reachingOut = false;
   /** Nœuds à ne pas relancer avant l'échéance (connexion échouée). */
   private readonly retryAfter = new ExpiringMap<true>({ maxEntries: MAX_KNOWN_NODES });
   /** Réponses attendues, par `requestId`, chacune avec son délai. */
@@ -325,13 +347,21 @@ export class Plexus {
     }
     this.currentUser = config.user;
     this.lobby = config.lobby;
-    this.lobbyCarrier = new LobbyCarrier(config.lobby, this.nodeId);
-    this.listen(this.lobbyCarrier);
+    if (config.lobby) {
+      this.lobbyCarrier = new LobbyCarrier(config.lobby, this.nodeId);
+      this.listen(this.lobbyCarrier);
+    }
+    if (config.meshSignaling !== false) {
+      this.meshCarrier = new MeshCarrier((message) =>
+        this.emit({ to: message.to, type: SIGNAL_MESSAGE }, message),
+      );
+      this.listen(this.meshCarrier);
+    }
     this.transport = config.transport ?? new WebRtcTransport({ iceServers: config.iceServers });
     this.config = {
       maxDirect: config.maxDirect ?? 8,
       ...DEFAULT_LOBBY_INTERVALS,
-      ...definedOnly(config.lobby.intervals ?? {}),
+      ...definedOnly(config.lobby?.intervals ?? {}),
       connectTimeoutMs: config.connectTimeoutMs ?? 20_000,
       retryDelayMs: config.retryDelayMs ?? 30_000,
       requestTimeoutMs: config.requestTimeoutMs ?? 10_000,
@@ -372,12 +402,16 @@ export class Plexus {
     this.onRouteViolation = this.routeViolation$;
     this.onError = this.error$;
 
-    config.lobby.errors?.subscribe((error) => this.error$.next({ context: "lobby", error }));
+    config.lobby?.errors?.subscribe((error) => this.error$.next({ context: "lobby", error }));
 
-    this.scheduler = new Scheduler((task, error) => this.error$.next({ context: task, error }))
-      .every("announce", this.config.announceIntervalMs, () => this.announce())
+    this.scheduler = new Scheduler((task, error) => this.error$.next({ context: task, error }));
+    if (config.lobby) {
+      this.scheduler
+        .every("announce", this.config.announceIntervalMs, () => this.announce())
+        .every("signals", this.config.signalPollIntervalMs, () => this.pollSignals());
+    }
+    this.scheduler
       .every("discover", this.config.discoveryIntervalMs, () => this.discover())
-      .every("signals", this.config.signalPollIntervalMs, () => this.pollSignals())
       .every("routes", this.config.routeAdvertIntervalMs, () => this.advertise())
       .every("sweep", Math.min(1_000, this.config.routeAdvertIntervalMs), () => this.sweep());
   }
@@ -475,7 +509,7 @@ export class Plexus {
     this.router.clear();
     this.publishState();
     try {
-      await this.lobby.withdraw(this.nodeId);
+      await this.lobby?.withdraw(this.nodeId);
     } catch (error) {
       this.error$.next({ context: "withdraw", error });
     }
@@ -584,6 +618,7 @@ export class Plexus {
   }
 
   private async announce(): Promise<void> {
+    if (!this.lobby) return;
     const entry = {
       nodeId: this.nodeId,
       instanceId: this.instanceId,
@@ -618,10 +653,59 @@ export class Plexus {
   /** Propose une connexion aux candidats. Seul le plus petit `nodeId` d'une paire initie. */
   private async discover(): Promise<void> {
     if (!this.joined) return;
+    // Un nœud connu des deux est contacté par le maillage : sans serveur, et chiffré.
+    const candidates = new Map<string, Candidate>();
     for (const candidate of await this.lobbyCandidates()) {
+      candidates.set(candidate.nodeId, candidate);
+    }
+    for (const candidate of this.routeCandidates()) {
+      const known = candidates.get(candidate.nodeId);
+      candidates.set(candidate.nodeId, known ? { ...known, ...candidate } : candidate);
+    }
+    await this.offerTo(candidates.values());
+  }
+
+  private async offerTo(candidates: Iterable<Candidate>): Promise<void> {
+    for (const candidate of candidates) {
       if (this.freeSlots() === 0) return;
       await this.consider(candidate);
     }
+  }
+
+  /**
+   * Les nœuds joints par relais, à qui proposer un lien par le maillage. Leur annonce de route,
+   * vérifiée à son arrivée, porte leur clé et leur utilisateur.
+   */
+  private routeCandidates(): Candidate[] {
+    const carrier = this.meshCarrier;
+    if (!carrier) return [];
+    const candidates: Candidate[] = [];
+    for (const [nodeId, route] of this.router.all()) {
+      if (route.distance <= 1 || nodeId === this.nodeId) continue;
+      const { advert } = route;
+      candidates.push({
+        nodeId,
+        publicKey: advert.publicKey,
+        user: advert.user,
+        ...(advert.freeSlots !== undefined && { freeSlots: advert.freeSlots }),
+        carrier,
+      });
+    }
+    return candidates;
+  }
+
+  /**
+   * Un nœud qui n'a qu'un voisin direct en dépend tout entier : il propose aussitôt des liens aux
+   * nœuds qu'il découvre par lui, sans attendre le prochain `discover`.
+   */
+  private reachOut(): void {
+    if (!this.joined || this.peers.size !== 1 || this.reachingOut) return;
+    this.reachingOut = true;
+    this.offerTo(this.routeCandidates())
+      .catch((error) => this.error$.next({ context: "discover", error }))
+      .finally(() => {
+        this.reachingOut = false;
+      });
   }
 
   /**
@@ -629,6 +713,8 @@ export class Plexus {
    * mort même s'il paraît ouvert.
    */
   private async lobbyCandidates(): Promise<Candidate[]> {
+    if (!this.lobby || !this.lobbyCarrier) return [];
+    const carrier = this.lobbyCarrier;
     const entries: unknown[] = await this.lobby.list();
     const candidates: Candidate[] = [];
     for (const raw of entries) {
@@ -645,7 +731,7 @@ export class Plexus {
         publicKey: entry.publicKey,
         user: entry.user,
         freeSlots: entry.freeSlots,
-        carrier: this.lobbyCarrier,
+        carrier,
       });
     }
     return candidates;
@@ -700,7 +786,19 @@ export class Plexus {
 
   private async pollSignals(): Promise<void> {
     if (!this.joined) return;
-    await this.lobbyCarrier.poll();
+    await this.lobbyCarrier?.poll();
+  }
+
+  /**
+   * Un signal porté par le maillage : jamais remis à l'application. Son émetteur doit être celui
+   * du message qui le porte, et ne pas en envoyer plus de `MAX_SIGNALS_PER_NODE` par fenêtre.
+   */
+  private receiveMeshSignal(from: string, body: unknown): void {
+    if (!this.meshCarrier || (body as { from?: unknown } | null)?.from !== from) return;
+    const recent = this.signalCounts.get(from);
+    if (!recent) this.signalCounts.set(from, { count: 1 }, Date.now() + SIGNAL_WINDOW_MS);
+    else if (++recent.count > MAX_SIGNALS_PER_NODE) return;
+    this.meshCarrier.receive(body);
   }
 
   /** Un signal arrivé par `carrier` : validé, authentifié, puis traité selon son type. */
@@ -779,8 +877,22 @@ export class Plexus {
   private async handleAnswer(message: SignalMessage): Promise<void> {
     const session = this.sessions.offer(message.sessionId);
     if (!session?.offer || session.remote?.nodeId !== message.from || !message.sdp) return;
+    const { remote, offer } = session;
+    // Une autre instance du nœud a pu relever l'offre (redémarrage, inscription d'un appareil),
+    // sous un autre utilisateur que celui de sa présence : l'application en décide à nouveau.
+    if (message.fromUser.certificate.userId !== remote.user.certificate.userId) {
+      const candidate = candidateOf(message.from, message.publicKey, message.fromUser);
+      if (!(await this.accepts(candidate))) {
+        this.failSession(session, new Error("rejected"));
+        return;
+      }
+      if (!this.sessions.has(session)) return;
+    }
+    // Signée par le pair : elle fait foi, même si sa présence disait autre chose.
+    remote.instanceId = message.fromInstanceId;
+    remote.user = message.fromUser;
     try {
-      this.openLink(session, await session.offer.complete(message.sdp, message.from));
+      this.openLink(session, await offer.complete(message.sdp, message.from));
     } catch (error) {
       this.failSession(session, error);
     }
@@ -910,7 +1022,7 @@ export class Plexus {
     (trustTimer as { unref?: () => void } | undefined)?.unref?.();
     this.peers.set(nodeId, {
       link,
-      instanceId: pending.instanceId,
+      instanceId: pending.instanceId ?? "",
       publicKey: pending.publicKey,
       user: pending.user,
       lastSeen: Date.now(),
@@ -1087,6 +1199,8 @@ export class Plexus {
         },
         ...(Object.keys(types).length > 0 && { types }),
       },
+      // Pour qui me propose un lien par le maillage : inutile s'il n'en reste aucun.
+      this.meshCarrier ? this.freeSlots() : undefined,
     );
   }
 
@@ -1176,6 +1290,7 @@ export class Plexus {
     this.scheduleRouteFlush();
     this.publishState();
     for (const nodeId of nodeIds) void this.flushPending(nodeId);
+    this.reachOut();
   }
 
   private routesLost(nodeIds: string[]): void {
@@ -1656,7 +1771,9 @@ export class Plexus {
         ? JSON.stringify([user?.userId ?? stamps.from, stamps.type, stamps.dedupId])
         : undefined;
     const expiresAt = Date.now() + this.config.replayWindowMs;
-    if (stamps.replyTo) {
+    if (stamps.type === SIGNAL_MESSAGE && !stamps.replyTo && !stamps.requestId) {
+      if (stamps.to === this.nodeId) this.receiveMeshSignal(stamps.from, body);
+    } else if (stamps.replyTo) {
       this.handleResponse(stamps, body, route);
     } else if (stamps.requestId) {
       this.handleRequest(stamps, body, user, route, dedupKey);
@@ -1861,6 +1978,11 @@ function signalBytes(message: UnsignedSignal): Uint8Array<ArrayBuffer> {
     message.sdp ?? "",
     message.sentAt,
   ]);
+}
+
+/** Un lobby se reconnaît à ses méthodes ; des options n'en ont pas. */
+function isLobby(value: unknown): value is Lobby {
+  return typeof (value as Lobby | undefined)?.announce === "function";
 }
 
 function candidateOf(nodeId: string, publicKey: PublicKeyJwk, user: PlexusUser): PeerCandidate {

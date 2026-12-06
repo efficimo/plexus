@@ -32,6 +32,7 @@ function advertBytes(advert: UnsignedAdvert): Uint8Array<ArrayBuffer> {
             .flatMap(([type, rate]) => ["type", type, rate.messages, rate.burst ?? -1]),
         ]
       : []),
+    ...(advert.freeSlots !== undefined ? ["freeSlots", advert.freeSlots] : []),
   ]);
 }
 
@@ -40,6 +41,7 @@ export async function createAdvert(
   user: PlexusUser,
   seq: number,
   limits?: RouteAdvert["limits"],
+  freeSlots?: number,
 ): Promise<RouteAdvert> {
   const unsigned: UnsignedAdvert = {
     nodeId: identity.nodeId,
@@ -48,6 +50,7 @@ export async function createAdvert(
     seq,
     issuedAt: Date.now(),
     ...(limits && { limits }),
+    ...(freeSlots !== undefined && { freeSlots }),
   };
   return { ...unsigned, signature: await identity.sign(advertBytes(unsigned)) };
 }
