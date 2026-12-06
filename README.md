@@ -99,7 +99,7 @@ each one reaches the opposite node through a relay (`relayé`, `via …`).
 | Relays sign their passage; signed list of nodes to avoid, checked on arrival               | ✅         |
 | Signed end-to-end acknowledgements, neighbour reputation (black-hole defence)              | ⏳ planned |
 | One node per browser, shared by its tabs (Web Locks election)                              | ✅         |
-| Gateway handover when the tab holding the node closes                                      | ⏳ planned |
+| Gateway handover when the tab holding the node closes                                      | ✅         |
 | Cryptographic identity (`nodeId` = public key fingerprint), signed presence and signalling | ✅         |
 | Users: `userId` = user key fingerprint, certified nodes, signed public profile             | ✅         |
 | End-to-end encryption of addressed messages, even through relays                           | ✅         |
@@ -374,8 +374,15 @@ A request in flight to a tab that closes fails with `{ error: "TAB_CLOSED" }`. `
 exists only in the tab that holds the node; `mesh.port` works everywhere.
 
 `tabs: "independent"` gives each tab its own node instead (the default without Web Locks or
-`BroadcastChannel`, or when the application passes `identity.node` or `store: "memory"`). When
-the tab holding the node closes, the others lose it until they reconnect: handover is planned.
+`BroadcastChannel`, or when the application passes `identity.node` or `store: "memory"`).
+
+When the tab holding the node closes or crashes, the oldest remaining tab takes it over: same key,
+same `nodeId`, so peers see the node come back. `me.role` switches to `"gateway"`; handlers,
+channels and pending invitations follow their tab; handles (`Peer`, `User`, `Me`) stay the same
+objects. An operation in flight at that moment fails with `PlexusStateError` (never replayed);
+one started during the takeover waits for it. A tab that cannot read the user key (`store:
+"memory"`, key given to the first tab only) refuses to take over and reports it in
+`diagnostics.errors`.
 
 ### Custom lobby
 

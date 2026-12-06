@@ -46,8 +46,11 @@ export interface MeshOptions {
   avoid?: string[];
   /** Renseigné par `Plexus.connect` quand les onglets du navigateur partagent un nœud. */
   tabs?: TabLink;
-  /** Le `Plexus` de ce nœud, quand `port` n'en est pas un mais l'enveloppe (gateway). */
-  plexus?: Plexus;
+  /**
+   * Le `Plexus` de ce nœud quand `port` n'en est pas un mais l'enveloppe, ou `undefined` si cet
+   * onglet ne porte pas le nœud en ce moment.
+   */
+  plexus?: () => Plexus | undefined;
 }
 
 export interface HandleOptions {
@@ -98,7 +101,7 @@ export class Mesh {
   private readonly avoid: string[];
   private readonly keyHolder?: KeyHolder;
   private readonly tabs?: TabLink;
-  private readonly local?: Plexus;
+  private readonly local?: () => Plexus | undefined;
 
   constructor(
     /** Le nœud sous la façade : routes détaillées (`nodes`), requêtes et réponses brutes… */
@@ -161,7 +164,8 @@ export class Mesh {
 
   /** Le `Plexus` sous la façade ; `PlexusStateError` si le nœud n'en est pas un. */
   get plexus(): Plexus {
-    if (this.local) return this.local;
+    const local = this.local?.();
+    if (local) return local;
     if (!(this.port instanceof Plexus)) {
       throw new PlexusStateError("This tab does not hold the node: it goes through another tab");
     }

@@ -34,10 +34,14 @@ function world() {
     const node = await PlexusIdentity.generate();
     return {
       user,
-      async tab(options: { invite?: string } = {}): Promise<Mesh> {
+      async tab(options: { invite?: string; withoutUserKey?: boolean } = {}): Promise<Mesh> {
         const mesh = await Plexus.connect(lobby, {
           profile: { name },
-          identity: { store: "memory", node, user: options.invite ? undefined : user },
+          identity: {
+            store: "memory",
+            node,
+            user: options.invite || options.withoutUserKey ? undefined : user,
+          },
           invite: options.invite,
           transport: new MemoryTransport(network, node.nodeId),
           tabs,
@@ -243,5 +247,120 @@ describe("Onglets : un nœud par navigateur", () => {
     const third = await alice.tab();
     assert.equal(third.me.role.getValue(), "gateway");
     assert.equal(third.me.nodeId, nodeId);
+  });
+
+  describe("perte de l'onglet gateway", () => {
+    it("le plus ancien satellite reprend le nœud ; les autres passent par lui", async () => {
+      w = world();
+      const alice = await w.browser("alice");
+      const first = await alice.tab();
+      const second = await alice.tab();
+      const third = await alice.tab();
+      const bob = await (await w.browser("bob")).tab();
+      const nodeId = first.me.nodeId;
+      bob.handle<number, number>("double", ({ body }) => body * 2);
+      await waitFor(() => connected(bob, nodeId), { label: "lien direct" });
+
+      await first.close();
+      await waitFor(() => second.me.role.getValue() === "gateway", { label: "reprise" });
+      assert.equal(second.me.nodeId, nodeId);
+      assert.ok(second.plexus instanceof Plexus);
+      assert.equal(third.me.role.getValue(), "satellite");
+      assert.equal(third.me.nodeId, nodeId);
+
+      // Le nœud revient sur le maillage, sous le même nodeId : bob le joint, et réciproquement.
+      assert.equal(await second.request(bob.me.nodeId, "double", 4), 8);
+      await eventually(
+        async () => (await third.request(bob.me.nodeId, "double", 5).catch(() => 0)) === 10,
+        "satellite rattaché au nouveau gateway",
+      );
+      third.handle("who", () => "third");
+      await eventually(
+        async () => (await bob.request(nodeId, "who").catch(() => "")) === "third",
+        "nœud joignable après la reprise",
+      );
+    });
+
+    it("une opération en cours échoue explicitement ; les suivantes attendent la reprise", async () => {
+      const { first, second, bob } = await setup();
+      let started!: () => void;
+      const running = new Promise<void>((resolve) => {
+        started = resolve;
+      });
+      bob.handle("slow", async () => {
+        started();
+        await new Promise((resolve) => setTimeout(resolve, 5_000));
+        return "trop tard";
+      });
+      bob.handle<number, number>("double", ({ body }) => body * 2);
+      const pending = second.request(bob.me.nodeId, "slow", undefined, { timeout: 4_000 });
+      await running;
+      await first.close();
+      await assert.rejects(pending, PlexusStateError);
+      // Demandée pendant la reprise : part une fois le nœud repris.
+      assert.equal(await second.request(bob.me.nodeId, "double", 21), 42);
+      assert.equal(second.me.role.getValue(), "gateway");
+    });
+
+    it("les handlers, canaux et invitations d'un satellite le suivent après la reprise", async () => {
+      w = world();
+      const alice = await w.browser("alice");
+      const first = await alice.tab();
+      const second = await alice.tab();
+      const third = await alice.tab();
+      const bob = await (await w.browser("bob")).tab();
+      const nodeId = first.me.nodeId;
+      second.handle("who", () => "second");
+      third.channel<string>("edit:abc").handle(({ body }) => `édité : ${body}`);
+      third.handle("solo", () => "third", { exclusive: true });
+      const invite = await third.me.user.inviteDevice();
+      await eventually(
+        async () => (await bob.request(nodeId, "edit:abc", "x").catch(() => "")) === "édité : x",
+        "canal du satellite",
+      );
+
+      await first.close();
+      await waitFor(() => second.me.role.getValue() === "gateway", { label: "reprise" });
+      await eventually(
+        async () => (await bob.request(nodeId, "edit:abc", "y").catch(() => "")) === "édité : y",
+        "canal du satellite après la reprise",
+      );
+      assert.equal(await bob.request(nodeId, "who"), "second");
+      assert.equal(await bob.request(nodeId, "solo"), "third");
+      assert.throws(() => second.handle("solo", () => "second"), PlexusStateError);
+
+      const phone = await (await w.browser("phone")).tab({ invite: invite.token });
+      assert.equal(phone.me.user.userId, first.me.user.userId);
+    });
+
+    it("le nœud repris passe à nouveau la main, puis revient au prochain onglet", async () => {
+      w = world();
+      const alice = await w.browser("alice");
+      const first = await alice.tab();
+      const second = await alice.tab();
+      const nodeId = first.me.nodeId;
+      await first.close();
+      await waitFor(() => second.me.role.getValue() === "gateway", { label: "reprise" });
+      await second.close();
+      const third = await alice.tab();
+      assert.equal(third.me.role.getValue(), "gateway");
+      assert.equal(third.me.nodeId, nodeId);
+    });
+
+    it("un satellite sans la clé utilisateur ne reprend pas le nœud, et le dit", async () => {
+      w = world();
+      const alice = await w.browser("alice");
+      const first = await alice.tab();
+      const second = await alice.tab({ withoutUserKey: true });
+      const errors: unknown[] = [];
+      second.diagnostics.errors.subscribe(({ error }) => errors.push(error));
+      await first.close();
+      await waitFor(() => errors.length > 0, { label: "reprise refusée" });
+      assert.ok(errors[0] instanceof PlexusStateError);
+      await assert.rejects(second.broadcast("ping", 1), PlexusStateError);
+      // Rien n'a été pris : un onglet qui a la clé porte le nœud.
+      const third = await alice.tab();
+      assert.equal(third.me.role.getValue(), "gateway");
+    });
   });
 });

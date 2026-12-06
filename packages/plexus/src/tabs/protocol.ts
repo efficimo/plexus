@@ -79,6 +79,8 @@ export type HandlerRegistry = Record<string, { tabs: string[]; exclusive: boolea
 /** Instantané du nœud, envoyé à un satellite qui arrive. */
 export interface NodeSnapshot {
   nodeId: string;
+  /** L'onglet qui porte le nœud : son verrou dit aux satellites quand il disparaît. */
+  tabId: string;
   user: PlexusUser;
   nodes: Record<string, NodeEntry>;
   users: Record<string, UserEntry>;
