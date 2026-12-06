@@ -1,7 +1,8 @@
 # API de messagerie : des portées et des contrats
 
-> Étape 1 livrée (contrats, portée du type, validation, `subscribe` à plat) ; étapes 2 et 3 à
-> venir. Écart : les messages d'un canal gardent `type` en attendant l'étape 2. Elle remplace la section « Communications » de la
+> Étapes 1 et 2 livrées (contrats, portée du type, validation, `subscribe` à plat, portées d'un
+> pair et d'un utilisateur) ; l'étape 3 (handlers par pair) est à venir. Elle remplace la section
+> « Communications » de la
 > [proposition d'API](./api-proposal.md#communications--directes-et-des-canaux-typés-en-option).
 > Voir aussi la [limite de débit](./rate-limit.md) (option `rate` de `handle`).
 

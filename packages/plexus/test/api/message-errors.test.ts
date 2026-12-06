@@ -2,8 +2,14 @@ import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
 import * as z from "zod/mini";
 import { defineChannel } from "../../src/api/channel.js";
+import type { Peer } from "../../src/api/handles.js";
 import type { Mesh } from "../../src/api/Mesh.js";
 import type { MessageError } from "../../src/api/stream.js";
+import type { MessageRoute } from "../../src/types.js";
+
+/** Une erreur de n'importe quelle portée : `from` n'existe pas quand le pair est fixé. */
+type AnyError = MessageError<{ from?: Peer; route: MessageRoute; body: unknown }>;
+
 import { PlexusRemoteError } from "../../src/errors.js";
 import { PlexusIdentity } from "../../src/identity/PlexusIdentity.js";
 import { MemoryLobby } from "../../src/lobby/MemoryLobby.js";
@@ -81,7 +87,7 @@ describe("Erreurs de message : subscribe(…).catch(…).finally(…)", () => {
     w = world();
     const { alice, bob } = await w.pair();
     const received: string[] = [];
-    const errors: MessageError[] = [];
+    const errors: AnyError[] = [];
     const diagnostics: string[] = [];
     alice.diagnostics.errors.subscribe(({ context }) => diagnostics.push(context));
     alice
@@ -97,7 +103,7 @@ describe("Erreurs de message : subscribe(…).catch(…).finally(…)", () => {
     const [error] = errors;
     assert.equal(error.kind, "invalid");
     if (error.kind !== "invalid") return;
-    assert.equal(error.message.from.nodeId, bob.me.nodeId);
+    assert.equal(error.message.from?.nodeId, bob.me.nodeId);
     assert.deepEqual(error.message.body, { text: 42 });
     assert.ok(error.issues.length > 0);
     // La supervision ne perd rien.
@@ -124,7 +130,7 @@ describe("Erreurs de message : subscribe(…).catch(…).finally(…)", () => {
   it("handler : une exception fait échouer la requête et arrive dans catch", async () => {
     w = world();
     const { alice, bob } = await w.pair();
-    const errors: MessageError[] = [];
+    const errors: AnyError[] = [];
     alice
       .handle<{ n: number }>("boom", () => {
         throw new Error("raté");
@@ -147,7 +153,7 @@ describe("Erreurs de message : subscribe(…).catch(…).finally(…)", () => {
     if (failed.kind !== "handler") return;
     assert.equal((failed.error as Error).message, "raté");
     assert.deepEqual(failed.message.body, { n: 1 });
-    assert.equal(failed.message.from.nodeId, bob.me.nodeId);
+    assert.equal(failed.message.from?.nodeId, bob.me.nodeId);
   });
 
   it("crossed : livré quand même, et signalé au maillage, au pair et au canal", async () => {
@@ -155,7 +161,7 @@ describe("Erreurs de message : subscribe(…).catch(…).finally(…)", () => {
     const { a, b, c } = await w.chain();
     const delivered: string[] = [];
     const crossed: string[] = [];
-    const note = (where: string) => (error: MessageError) => {
+    const note = (where: string) => (error: AnyError) => {
       if (error.kind === "crossed") crossed.push(`${where} ${error.crossed.join(",")}`);
     };
     c.subscribe(({ type }) => delivered.push(type)).catch(note("mesh"));
@@ -180,9 +186,9 @@ describe("Erreurs de message : subscribe(…).catch(…).finally(…)", () => {
   it("dropped : un message abandonné à l'arrivée, sans émetteur vérifié", async () => {
     w = world();
     const { alice, bob } = await w.pair();
-    const mesh: MessageError[] = [];
-    const channel: MessageError[] = [];
-    const other: MessageError[] = [];
+    const mesh: AnyError[] = [];
+    const channel: AnyError[] = [];
+    const other: AnyError[] = [];
     alice.subscribe(() => undefined).catch((error) => mesh.push(error));
     alice
       .channel(defineChannel<unknown>("note"))

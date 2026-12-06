@@ -2,20 +2,29 @@ export type {
   Channel,
   ChannelContract,
   ChannelDefaults,
+  ChannelHandler,
   ChannelSchemas,
   MessageMethods,
+  PeerChannel,
+  PinnedMessageMethods,
+  PinnedRequestMethods,
   RequestMethods,
+  Subscribe,
+  UserChannel,
 } from "./api/channel.js";
 export { defineChannel } from "./api/channel.js";
 export type { ConnectIdentityOptions, ConnectOptions } from "./api/connect.js";
 export type { DeviceInvite, InviteOptions } from "./api/devices.js";
 export type {
+  ChannelMessage,
   Me,
   MeshNode,
   Message,
   MyUser,
   Peer,
+  PeerMessage,
   PeerStatus,
+  Received,
   RequestOptions,
   SendOptions,
   User,
@@ -38,6 +47,7 @@ export type {
   MessageObserver,
   MessageStream,
   MessageSubscription,
+  Unchecked,
 } from "./api/stream.js";
 export {
   PlexusInviteError,

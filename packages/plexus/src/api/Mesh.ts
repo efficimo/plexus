@@ -169,7 +169,14 @@ export class Mesh {
     const role = tabs?.role ?? new ObservableValue<TabRole>("gateway");
     const report: Report = (context, error) => this.errors$.next({ context, error });
     this.messages$ = new MessageFeed(report);
-    this.directory = new Directory(port, { avoid: this.avoid }, role, this.keyHolder, report);
+    this.directory = new Directory(
+      port,
+      { avoid: this.avoid },
+      role,
+      this.keyHolder,
+      report,
+      this.messages$,
+    );
     this.peers = this.directory.peers$;
     this.users = this.directory.users$;
     this.seenBook = new SeenBook(() => port.userId, options.seen);
@@ -342,8 +349,10 @@ export class Mesh {
     type: string,
     handler: RequestHandler<T, R>,
     options: HandleOptions = {},
-  ): MessageSubscription<T> {
-    return this.register(type, handler as RequestHandler, options) as MessageSubscription<T>;
+  ): MessageSubscription<Message<T>> {
+    return this.register(type, handler as RequestHandler, options) as MessageSubscription<
+      Message<T>
+    >;
   }
 
   /**

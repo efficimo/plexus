@@ -2,9 +2,15 @@ import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
 import * as z from "zod/mini";
 import { defineChannel } from "../../src/api/channel.js";
+import type { Peer } from "../../src/api/handles.js";
 import { INVALID, type Mesh } from "../../src/api/Mesh.js";
 import { PlexusValidationError } from "../../src/api/schema.js";
 import type { MessageError } from "../../src/api/stream.js";
+import type { MessageRoute } from "../../src/types.js";
+
+/** Une erreur de n'importe quelle portée : `from` n'existe pas quand le pair est fixé. */
+type AnyError = MessageError<{ from?: Peer; route: MessageRoute; body: unknown }>;
+
 import { PlexusRemoteError } from "../../src/errors.js";
 import { PlexusIdentity } from "../../src/identity/PlexusIdentity.js";
 import { MemoryLobby } from "../../src/lobby/MemoryLobby.js";
@@ -101,7 +107,7 @@ describe("mesh.channel(C) : requêtes et réponses validées", () => {
   it("requête refusée par le schéma : INVALID chez l'appelant, invalid dans catch", async () => {
     w = world();
     const { alice, bob } = await w.pair();
-    const errors: MessageError[] = [];
+    const errors: AnyError[] = [];
     let called = false;
     alice
       .channel(Search)
@@ -123,7 +129,7 @@ describe("mesh.channel(C) : requêtes et réponses validées", () => {
   it("réponse refusée en sortie du handler : la requête échoue, handler dans catch", async () => {
     w = world();
     const { alice, bob } = await w.pair();
-    const errors: MessageError[] = [];
+    const errors: AnyError[] = [];
     const Loose = defineChannel("search", {
       response: Search.schemas.response,
       request: Search.schemas.request,
