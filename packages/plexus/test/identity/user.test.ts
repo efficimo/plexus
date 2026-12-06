@@ -47,6 +47,18 @@ describe("Utilisateur", () => {
     assert.equal(await new UserVerifier().verify(tampered, laptop.nodeId), false);
   });
 
+  it("le cache ne valide pas un utilisateur modifié qui garde ses signatures", async () => {
+    const { alice, laptop } = await setup();
+    const user = await createPlexusUser(alice, laptop, { name: "Alice" });
+    const verifier = new UserVerifier();
+    assert.equal(await verifier.verify(user, laptop.nodeId), true);
+    const renamed = { ...user, profile: { ...user.profile, metadata: { name: "Mallory" } } };
+    assert.equal(await verifier.verify(renamed, laptop.nodeId), false);
+    const reissued = { ...user, certificate: { ...user.certificate, issuedAt: 0 } };
+    assert.equal(await verifier.verify(reissued, laptop.nodeId), false);
+    assert.equal(await verifier.verify(user, laptop.nodeId), true);
+  });
+
   it("un certificat ne vaut que pour le nœud qu'il désigne", async () => {
     const { alice, laptop, phone } = await setup();
     const user = await createPlexusUser(alice, laptop);
