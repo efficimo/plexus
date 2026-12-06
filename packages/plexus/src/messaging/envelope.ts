@@ -3,16 +3,15 @@ import { canonicalBytes } from "../identity/encoding.js";
 import { PlexusIdentity, type PublicKeyJwk } from "../identity/PlexusIdentity.js";
 import type { HopAttestation, PlexusEnvelope, Stamps } from "../types.js";
 import { MAX_AVOID } from "../wire.js";
+import { openBody, sealBody } from "./seal.js";
 
 export { MAX_AVOID };
 
-/** Champs couverts par la signature de l'émetteur : tout sauf `hops` et `maxHops`, modifiés en route. */
-function signedBytes(
-  envelope: Omit<PlexusEnvelope, "signature" | "publicKey" | "hops">,
-): Uint8Array<ArrayBuffer> {
+type EnvelopeHeader = Pick<PlexusEnvelope, "msgId" | "stamps" | "emitAt" | "avoid">;
+
+function headerFields(envelope: EnvelopeHeader): (string | number)[] {
   const { stamps } = envelope;
-  return canonicalBytes([
-    "plexus-envelope",
+  return [
     envelope.msgId,
     stamps.from,
     stamps.to,
@@ -21,8 +20,25 @@ function signedBytes(
     stamps.replyTo ?? "",
     stamps.error ? 1 : 0,
     envelope.emitAt,
-    JSON.stringify(envelope.body ?? null),
     JSON.stringify(envelope.avoid ?? []),
+  ];
+}
+
+/** En-tête d'un message, données associées du corps chiffré : lisible, mais lié au corps. */
+function headerBytes(envelope: EnvelopeHeader): Uint8Array<ArrayBuffer> {
+  return canonicalBytes(["plexus-envelope-header", ...headerFields(envelope)]);
+}
+
+/** Champs couverts par la signature de l'émetteur : tout sauf `hops` et `maxHops`, modifiés en route. */
+function signedBytes(
+  envelope: Omit<PlexusEnvelope, "signature" | "publicKey" | "hops">,
+): Uint8Array<ArrayBuffer> {
+  const { sealed } = envelope;
+  return canonicalBytes([
+    "plexus-envelope",
+    ...headerFields(envelope),
+    JSON.stringify(envelope.body ?? null),
+    sealed ? JSON.stringify([sealed.epk.x, sealed.epk.y, sealed.iv, sealed.ct]) : "",
   ]);
 }
 
@@ -30,24 +46,38 @@ function hopBytes(msgId: string, previousSignature: string, from: string, nodeId
   return canonicalBytes(["plexus-hop", msgId, previousSignature, from, nodeId]);
 }
 
+/** Dédoublonne une liste `avoid`. Lève `PlexusIdentityError` au-delà de `MAX_AVOID` nœuds. */
+export function checkAvoid(avoid: string[]): string[] {
+  const unique = [...new Set(avoid)];
+  if (unique.length > MAX_AVOID || unique.some((id) => typeof id !== "string")) {
+    throw new PlexusIdentityError(`avoid must list at most ${MAX_AVOID} nodeIds`);
+  }
+  return unique;
+}
+
+/**
+ * Signe un message. Avec `recipient`, le corps est chiffré pour cette clé (`sealed`) : seul le
+ * destinataire peut le lire, les relais ne voient que l'en-tête. Sans, il part en clair (`body`).
+ */
 export async function signEnvelope(
   identity: PlexusIdentity,
   stamps: Stamps,
   body: unknown,
   maxHops: number,
   avoid: string[] = [],
+  recipient?: PublicKeyJwk,
 ): Promise<PlexusEnvelope> {
-  const unique = [...new Set(avoid)];
-  if (unique.length > MAX_AVOID || unique.some((id) => typeof id !== "string")) {
-    throw new PlexusIdentityError(`avoid must list at most ${MAX_AVOID} nodeIds`);
-  }
-  const unsigned = {
+  const unique = checkAvoid(avoid);
+  const header = {
     msgId: crypto.randomUUID(),
-    maxHops,
     emitAt: Date.now(),
     stamps,
-    body,
     ...(unique.length > 0 && { avoid: unique }),
+  };
+  const unsigned = {
+    ...header,
+    maxHops,
+    ...(recipient ? { sealed: await sealBody(body, recipient, headerBytes(header)) } : { body }),
   };
   return {
     ...unsigned,
@@ -55,6 +85,12 @@ export async function signEnvelope(
     publicKey: identity.publicKey,
     signature: await identity.sign(signedBytes(unsigned)),
   };
+}
+
+/** Déchiffre le corps d'un message adressé à `identity`. Lève une erreur s'il a été altéré. */
+export function openEnvelope(identity: PlexusIdentity, envelope: PlexusEnvelope): Promise<unknown> {
+  if (!envelope.sealed) throw new PlexusIdentityError("The message body is not sealed");
+  return openBody(identity, envelope.sealed, headerBytes(envelope));
 }
 
 /** Le relais `identity` atteste avoir reçu le message de son pair direct `from`. */

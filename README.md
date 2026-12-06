@@ -100,7 +100,7 @@ one reaches the opposite node through a relay (`relayé`, `via …`).
 | One gateway per browser (tab election)                                                     | ⏳ planned |
 | Cryptographic identity (`nodeId` = public key fingerprint), signed presence and signalling | ✅         |
 | Users: `userId` = user key fingerprint, certified nodes, signed public profile             | ✅         |
-| Application-level encryption for multi-hop messages (direct links are DTLS-encrypted)      | ⏳ planned |
+| End-to-end encryption of addressed messages, even through relays                           | ✅         |
 
 ### Install
 
@@ -182,6 +182,10 @@ and `via` (the next hop) for the others.
 - Every message is **signed by its original sender**; relays can neither alter it nor speak for
   someone else. A message already seen, or whose timestamp is outside `replayWindowMs` (5 min),
   is rejected. Rejections are reported on `onError`, every dropped message on `onMessageDropped`.
+- Every message addressed to a node (`send`, `request` and its response) is **encrypted end to
+  end** for that node's key (ephemeral ECDH, HKDF, AES-GCM): relays only see the header — sender,
+  recipient, type, timestamps. Nothing to configure: the node key that signs also decrypts.
+  A `broadcast` has no single recipient and stays readable by the whole mesh.
 - `acceptPeer` decides who may open a direct link with the node — the hook for an allow-list.
   The candidate carries its verified `userId`, so the list can name users rather than devices:
 

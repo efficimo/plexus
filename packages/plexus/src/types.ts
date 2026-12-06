@@ -3,7 +3,12 @@ import type { BeaconProvider } from "./beacon/BeaconProvider.js";
 import type { PlexusIdentity, PublicKeyJwk } from "./identity/PlexusIdentity.js";
 import type { PlexusUser, UserMetadata } from "./identity/user.js";
 import type { PeerTransport } from "./transport/PeerTransport.js";
-import type { HopAttestationSchema, PlexusEnvelopeSchema, StampsSchema } from "./wire.js";
+import type {
+  HopAttestationSchema,
+  PlexusEnvelopeSchema,
+  SealedBodySchema,
+  StampsSchema,
+} from "./wire.js";
 
 /**
  * `connecting` : signalisation en cours ; `connected` : lien direct ouvert ;
@@ -43,6 +48,9 @@ export type PlexusEnvelope<T extends string = string> = Omit<
   z.infer<typeof PlexusEnvelopeSchema>,
   "stamps"
 > & { stamps: Stamps<T> };
+
+/** Corps chiffré pour le destinataire du message. */
+export type SealedBody = z.infer<typeof SealedBodySchema>;
 
 /** « J'ai reçu ce message de `from` » : signé par le relais `nodeId`. */
 export type HopAttestation = z.infer<typeof HopAttestationSchema>;
@@ -107,7 +115,8 @@ export interface PlexusConfig {
  * - `noRoute` : aucune route apparue avant la fin du délai d'attente ;
  * - `unknownSender` : la clé fournie n'est pas celle de l'émetteur déclaré ;
  * - `badSignature` : signature de l'émetteur invalide ;
- * - `badRoute` : chaîne d'attestations des relais invalide ou incohérente avec le lien direct.
+ * - `badRoute` : chaîne d'attestations des relais invalide ou incohérente avec le lien direct ;
+ * - `badPayload` : message adressé dont le corps n'est pas chiffré, ou indéchiffrable.
  */
 export type DropReason =
   | "loop"
@@ -116,7 +125,8 @@ export type DropReason =
   | "noRoute"
   | "unknownSender"
   | "badSignature"
-  | "badRoute";
+  | "badRoute"
+  | "badPayload";
 
 /** Pair candidat soumis à `PlexusConfig.acceptPeer`. Sa clé a déjà été vérifiée. */
 export interface PeerCandidate {

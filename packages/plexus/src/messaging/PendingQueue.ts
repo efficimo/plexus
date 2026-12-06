@@ -1,8 +1,13 @@
 import type { PlexusEnvelope } from "../types.js";
 
+/** Ce qui peut attendre une route : il suffit d'en connaître le destinataire. */
+export interface Routable {
+  stamps: { to: string };
+}
+
 /** Message en attente d'une route, avec de quoi prévenir l'émetteur de son sort. */
-export interface PendingMessage {
-  envelope: PlexusEnvelope;
+export interface PendingMessage<T extends Routable = PlexusEnvelope> {
+  item: T;
   queuedAt: number;
   /** Le message a quitté le nœud. */
   resolve(): void;
@@ -11,8 +16,8 @@ export interface PendingMessage {
 }
 
 /** Files d'attente par destination, bornées : au-delà de `maxSize`, le plus ancien est évincé. */
-export class PendingQueue {
-  private readonly queues = new Map<string, PendingMessage[]>();
+export class PendingQueue<T extends Routable = PlexusEnvelope> {
+  private readonly queues = new Map<string, PendingMessage<T>[]>();
 
   constructor(
     private readonly maxSize = 50,
@@ -21,27 +26,27 @@ export class PendingQueue {
 
   /** Met un message en file. Retourne le message évincé, s'il y en a un. */
   enqueue(
-    envelope: PlexusEnvelope,
-    settle: Pick<PendingMessage, "resolve" | "reject">,
-  ): PendingMessage | undefined {
-    const dest = envelope.stamps.to;
+    item: T,
+    settle: Pick<PendingMessage<T>, "resolve" | "reject">,
+  ): PendingMessage<T> | undefined {
+    const dest = item.stamps.to;
     const queue = this.queues.get(dest) ?? [];
     const evicted = queue.length >= this.maxSize ? queue.shift() : undefined;
-    queue.push({ envelope, queuedAt: this.now(), ...settle });
+    queue.push({ item, queuedAt: this.now(), ...settle });
     this.queues.set(dest, queue);
     return evicted;
   }
 
-  drain(dest: string): PendingMessage[] {
+  drain(dest: string): PendingMessage<T>[] {
     const queue = this.queues.get(dest) ?? [];
     this.queues.delete(dest);
     return queue;
   }
 
   /** Retire et retourne les messages en file depuis plus de `maxAgeMs`. */
-  expire(maxAgeMs: number): PendingMessage[] {
+  expire(maxAgeMs: number): PendingMessage<T>[] {
     const deadline = this.now() - maxAgeMs;
-    const expired: PendingMessage[] = [];
+    const expired: PendingMessage<T>[] = [];
     for (const [dest, queue] of this.queues) {
       const kept = queue.filter((message) => {
         if (message.queuedAt >= deadline) return true;
@@ -55,7 +60,7 @@ export class PendingQueue {
   }
 
   /** Vide toutes les files. */
-  clear(): PendingMessage[] {
+  clear(): PendingMessage<T>[] {
     const all = [...this.queues.values()].flat();
     this.queues.clear();
     return all;

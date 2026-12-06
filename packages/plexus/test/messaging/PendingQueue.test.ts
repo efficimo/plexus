@@ -25,7 +25,7 @@ describe("PendingQueue", () => {
     q.enqueue(env, noop);
     const drained = q.drain("nodeB");
     assert.equal(drained.length, 1);
-    assert.equal(drained[0].envelope.msgId, env.msgId);
+    assert.equal(drained[0].item.msgId, env.msgId);
     assert.deepEqual(q.drain("nodeB"), []);
   });
 
@@ -34,9 +34,9 @@ describe("PendingQueue", () => {
     const [e1, e2, e3] = [1, 2, 3].map(() => makeEnvelope("nodeB"));
     q.enqueue(e1, noop);
     q.enqueue(e2, noop);
-    assert.equal(q.enqueue(e3, noop)?.envelope.msgId, e1.msgId);
+    assert.equal(q.enqueue(e3, noop)?.item.msgId, e1.msgId);
     assert.deepEqual(
-      q.drain("nodeB").map((message) => message.envelope.msgId),
+      q.drain("nodeB").map((message) => message.item.msgId),
       [e2.msgId, e3.msgId],
     );
   });
