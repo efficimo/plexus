@@ -1,5 +1,7 @@
 export type { BackupOptions, IdentityBackup } from "./backup.js";
 export { exportIdentityBackup, importIdentityBackup } from "./backup.js";
+export type { DeviceDelegation } from "./device.js";
+export { delegateDevice, verifyDelegation } from "./device.js";
 export type { IdentityKeys, IdentityOptions, PublicKeyJwk } from "./PlexusIdentity.js";
 export { PlexusIdentity } from "./PlexusIdentity.js";
 export type {

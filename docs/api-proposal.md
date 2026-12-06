@@ -1,6 +1,6 @@
 # Proposition d'API : simple par défaut, configurable en profondeur
 
-> Statut : étapes 1 à 5 du [découpage](#découpage-proposé) implémentées ; 6 et 7 restent à faire.
+> Statut : étapes 1 à 6 du [découpage](#découpage-proposé) implémentées ; la 7 reste à faire.
 > Changement d'API publique, acceptable avant 1.0. Voir [Écarts](#écarts-avec-limplémentation)
 > pour ce qui diffère de la proposition initiale.
 
@@ -208,17 +208,24 @@ const mesh = await Plexus.connect(lobby, { invite: link });
 // mesh.me.user.userId est celui de l'ordinateur, qui apparaît dans mesh.me.user.nodes
 ```
 
-Sous le capot :
+Sous le capot (tel qu'implémenté) :
 
-1. Le lien porte le `nodeId` de l'appareil qui invite et un secret à usage unique, qui expire.
-2. Le nouvel appareil crée sa clé de nœud, rejoint le maillage avec une identité provisoire, et
-   envoie à l'invitant une demande chiffrée qui prouve la connaissance du secret, liée à son
-   propre `nodeId`.
-3. L'invitant signe un certificat pour **ce** `nodeId` avec la clé utilisateur et renvoie
-   certificat et profil. Le nouvel appareil les adopte et les garde : il est désormais un nœud de
-   l'utilisateur, avec sa propre clé de nœud.
-4. Option `confirm` : les deux écrans affichent un code court dérivé des deux `nodeId`, à comparer
-   avant d'accepter, pour un lien qui aurait pu être intercepté.
+1. Le jeton porte le `nodeId` de l'appareil qui invite, son `userId`, un secret de 256 bits à
+   usage unique et son échéance. L'application en fait un lien ou un QR code.
+2. Le nouvel appareil crée sa clé de nœud et une **clé d'appareil** (une par navigateur), rejoint
+   le maillage sous une identité provisoire (son propre utilisateur), et envoie à l'invitant une
+   requête `plexus:invite` : le secret et la clé publique d'appareil. La requête est chiffrée pour
+   l'invitant et signée par le nœud : secret et `nodeId` sont liés.
+3. L'invitant retire le secret (usage unique, accepté ou non), signe un certificat pour **ce**
+   `nodeId` et une **délégation** pour la clé d'appareil, et les renvoie avec le profil. Le nouvel
+   appareil vérifie l'un et l'autre, les garde, quitte le maillage et le rejoint aussitôt comme
+   nœud de l'utilisateur, avec la même clé de nœud.
+4. Option `confirm` : l'invitant reçoit un code à 6 chiffres dérivé des deux `nodeId` et du
+   secret, que le nouvel appareil affiche aussi (`onInviteCode`). Refuser rejette l'appareil.
+5. Un autre onglet du navigateur invité présente la délégation et une preuve signée par la clé
+   d'appareil pour son propre `nodeId` (`plexus:certify`) au premier nœud de l'utilisateur qui
+   détient la clé : il obtient son certificat sans nouvelle invitation. Un onglet rechargé
+   réutilise le certificat gardé.
 
 Un appareil invité n'a pas la clé utilisateur, mais son `mesh.me.user` reste un `MyUser` :
 `setProfile` et `inviteDevice` y passent par un appareil qui détient la clé (requête chiffrée à
@@ -394,7 +401,7 @@ montre que nos interfaces (`subscribe`, `getValue`), l'application n'a pas à l'
 7. Gateway par navigateur : élection, état et messages relayés aux satellites, passation, clé
    de nœud par navigateur. Jusque-là, les étapes 2 à 6 tournent avec une clé de nœud par onglet.
 
-Les étapes 1 à 5 ont été livrées ensemble ; les suivantes seront des PR autonomes, testées sur
+Les étapes 1 à 5 ont été livrées ensemble, la 6 à part ; la 7 sera une PR autonome, testée sur
 le maillage en mémoire.
 
 ## Écarts avec l'implémentation
@@ -405,10 +412,21 @@ le maillage en mémoire.
   (`nodes`, `onMessageReceived`, `onRequest`…) restent sur `Plexus`, non dépréciés.
 - **Pas de `Symbol.asyncDispose`** : la cible `ES2022` ne le déclare pas. `close()` seulement.
 - **Pas de `mesh.me.role`** : il n'a de sens qu'avec le gateway (étape 7).
-- **`exportBackup` et `connect({ restore })` sont déjà là** (prévus à l'étape 6) : la démo en
-  avait besoin pour garder sa sauvegarde. `inviteDevice` et `setProfile` relayé restent à l'étape
-  6 ; sans la clé utilisateur, `setProfile` et `exportBackup` rejettent (`PlexusStateError`), et
-  `me.user.holdsKey` permet de le savoir avant.
+- **`exportBackup` et `connect({ restore })`** sont arrivés à l'étape 2, avant le reste de
+  l'étape 6 : la démo en avait besoin pour garder sa sauvegarde.
+- **Invitation : un jeton, pas un lien.** `inviteDevice` retourne `{ token, expiresAt }` ;
+  l'application construit le lien ou le QR code (Plexus ne connaît pas son URL). `connect`
+  prend `invite: token` et `onInviteCode` pour afficher le code de confirmation.
+- **Délégation d'appareil**, absente de la proposition : sans elle, chaque onglet d'un appareil
+  invité aurait demandé sa propre invitation. La clé utilisateur délègue à une clé du navigateur
+  invité le droit de demander des certificats de nœud ; elle est gardée comme les autres clés,
+  la délégation et les certificats (publics) dans `localStorage` (`identity.storage`).
+- **Requêtes réservées** `plexus:*` (`invite`, `certify`, `profile`, `create-invite`), traitées
+  par `Mesh` et refusées à `handle`. Une invitation relayée (créée depuis un appareil sans la clé)
+  n'accepte pas `confirm` : la confirmation se ferait sur un autre écran que celui qui invite.
+- **Un navigateur qui détient déjà une clé utilisateur refuse une invitation**
+  (`PlexusStateError`) : il faudrait choisir entre deux utilisateurs. `mesh.storage.user` vaut
+  `invited` sur un appareil invité.
 - **`user.request` interroge tous ses nœuds joignables, la première réponse gagne** ;
   `user.send` écrit à tous ses nœuds joignables. Les copies d'un même envoi logique se
   dédoublonnent par `dedupId` (option d'envoi signée) : une seule livraison par destinataire, une

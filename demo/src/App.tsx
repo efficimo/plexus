@@ -1,19 +1,24 @@
 import { ConstellationGraph, MessageLog } from "@efficimo/constellation";
-import { type IdentityStoreMode, type Mesh, Plexus } from "@efficimo/plexus";
+import { type DeviceInvite, type Mesh, Plexus, type StorageModes } from "@efficimo/plexus";
 import { type ChangeEvent, useEffect, useState } from "react";
 import {
   createLocalLobby,
   downloadJson,
+  forgetInviteInUrl,
+  inviteFromUrl,
+  inviteLink,
   maxDirectFromUrl,
+  namespaceFromUrl,
   rememberName,
   storedName,
 } from "./config.js";
 
-const MODE_LABELS: Record<IdentityStoreMode | "provided", string> = {
+const MODE_LABELS: Record<StorageModes["user"], string> = {
   indexeddb: "IndexedDB",
   encrypted: "stockage chiffré par phrase de passe",
   memory: "mémoire seulement — identité perdue à la fermeture",
   provided: "fournie par l'application",
+  invited: "appareil invité — certificat signé par un autre appareil",
 };
 
 export default function App() {
@@ -22,6 +27,9 @@ export default function App() {
   const [passphrase, setPassphrase] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
+  const [invite, setInvite] = useState<DeviceInvite | null>(null);
+  const [inviteCode, setInviteCode] = useState<string | null>(null);
+  const pendingInvite = inviteFromUrl();
 
   useEffect(() => {
     if (!mesh) return;
@@ -56,15 +64,38 @@ export default function App() {
     // Clé utilisateur partagée par les onglets du navigateur, clé de nœud propre à l'onglet.
     const m = await Plexus.connect(createLocalLobby(), {
       profile: remembered ? { name: remembered } : {},
-      identity: { namespace: "plexus-demo", passphrase: passphrase || undefined },
+      identity: { namespace: namespaceFromUrl(), passphrase: passphrase || undefined },
       restore,
+      invite: restore ? undefined : pendingInvite,
+      onInviteCode: setInviteCode,
       limits: { maxDirect: maxDirectFromUrl() },
     });
-    const displayName = remembered ?? `Architecte-${m.me.user.userId.slice(0, 4)}`;
-    if (!remembered) await m.me.user.setProfile({ name: displayName });
+    if (pendingInvite) forgetInviteInUrl();
+    const current = m.me.user.profile.getValue().name;
+    // Appareil invité : le profil est celui de l'utilisateur, on ne le renomme pas.
+    const displayName =
+      typeof current === "string" && current
+        ? current
+        : `Architecte-${m.me.user.userId.slice(0, 4)}`;
+    if (current !== displayName) await m.me.user.setProfile({ name: displayName });
     setName(displayName);
+    setInviteCode(null);
     setMesh(m);
   };
+
+  const createInvite = () =>
+    run(async () => {
+      if (!mesh) return;
+      const created = await mesh.me.user.inviteDevice(
+        mesh.me.user.holdsKey
+          ? {
+              confirm: ({ code, nodeId }) =>
+                window.confirm(`Appareil ${nodeId.slice(0, 8)} : code ${code}. L'accepter ?`),
+            }
+          : {},
+      );
+      setInvite(created);
+    });
 
   const onImport = (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
@@ -145,10 +176,23 @@ export default function App() {
         </p>
         <p>
           {passphraseField}{" "}
-          <button type="button" onClick={exportIdentity}>
+          <button type="button" onClick={exportIdentity} disabled={!mesh.me.user.holdsKey}>
             Exporter l'identité utilisateur
+          </button>{" "}
+          <button type="button" onClick={createInvite}>
+            Inviter un appareil
           </button>
         </p>
+        {invite && (
+          <p>
+            Lien d'invitation, usage unique, valable jusqu'à{" "}
+            {new Date(invite.expiresAt).toLocaleTimeString()} :{" "}
+            <a href={inviteLink(invite.token)}>sur un autre appareil</a> —{" "}
+            <a href={inviteLink(invite.token, "invite")} target="_blank" rel="noreferrer">
+              dans ce navigateur, comme un autre appareil
+            </a>
+          </p>
+        )}
         {error && <p role="alert">{error}</p>}
         <ConstellationGraph mesh={mesh} />
         <MessageLog mesh={mesh} />
@@ -170,9 +214,20 @@ export default function App() {
         </small>
       </p>
       {error && <p role="alert">{error}</p>}
+      {pendingInvite && (
+        <p>
+          Invitation reçue : cet appareil rejoindra l'utilisateur qui l'a créée.
+          {inviteCode && (
+            <>
+              {" "}
+              Code à comparer avec l'invitant : <strong>{inviteCode}</strong>
+            </>
+          )}
+        </p>
+      )}
       <p>
         <button type="button" onClick={() => run(() => joinWith())}>
-          Rejoindre la constellation
+          {pendingInvite ? "Rejoindre avec l'invitation" : "Rejoindre la constellation"}
         </button>{" "}
         <label>
           Importer une identité utilisateur{" "}

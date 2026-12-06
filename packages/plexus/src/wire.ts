@@ -67,6 +67,19 @@ export const PlexusUserSchema = z.object({
   profile: UserProfileSchema,
 });
 
+/**
+ * Délégation signée par la clé d'un utilisateur : « ce navigateur m'appartient ». Elle désigne une
+ * clé d'appareil, partagée par les onglets du navigateur invité, qui signe ensuite les demandes de
+ * certificat de chacun de ses nœuds. Ne circule qu'entre nœuds d'un même utilisateur.
+ */
+export const DeviceDelegationSchema = z.object({
+  userId: id(),
+  userPublicKey: PublicKeyJwkSchema,
+  devicePublicKey: PublicKeyJwkSchema,
+  issuedAt: timestamp(),
+  signature: signature(),
+});
+
 /** Présence d'un nœud dans le lobby : ce qu'il faut savoir pour lui proposer une connexion. */
 export const PresenceEntrySchema = z.object({
   nodeId: id(),
