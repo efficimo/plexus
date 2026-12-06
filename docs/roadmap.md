@@ -13,8 +13,9 @@ verrou Web Locks, que le navigateur libère seul à la fermeture ou au plantage 
 - Rôles d'onglet, échanges par `BroadcastChannel` et passation : livrés (étape 7).
 - Passation préventive sur `visibilitychange=hidden` : écartée tant qu'un onglet caché garde son
   nœud ; à revoir si un navigateur gèle les onglets cachés sans libérer leurs verrous.
-- Piste : garder un instantané de la table de routage (`localStorage`) pour pré-alimenter celle
-  du nouveau gateway.
+- Pré-alimenter la table de routage du nouveau gateway avec un instantané : écarté, une route
+  sans voisin réel serait ré-annoncée et jamais retirée. Le [carnet des utilisateurs vus](./seen.md)
+  garde à la place qui existe, hors du routage.
 
 ## Topologie des liens directs (`TopologyController`)
 
