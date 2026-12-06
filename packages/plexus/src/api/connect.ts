@@ -4,7 +4,7 @@ import type { DeviceDelegation } from "../identity/device.js";
 import type { PlexusIdentity } from "../identity/PlexusIdentity.js";
 import { type DetectedIdentityStore, detectIdentityStore } from "../identity/stores/detect.js";
 import type { KeyValueStorage } from "../identity/stores/EncryptedIdentityStore.js";
-import { loadOrCreateIdentity } from "../identity/stores/IdentityStore.js";
+import { type IdentityStore, loadOrCreateIdentity } from "../identity/stores/IdentityStore.js";
 import { MemoryIdentityStore } from "../identity/stores/MemoryIdentityStore.js";
 import { createPlexusUser, type PlexusUser, type UserMetadata } from "../identity/user.js";
 import type { Lobby } from "../lobby/Lobby.js";
@@ -353,13 +353,23 @@ async function startNode(
   const delegationKey = `${namespace}-delegation`;
   const timeoutMs = options.timing?.enrollTimeoutMs ?? 30_000;
 
+  // Création des clés sérialisée entre onglets, quel que soit le mode des onglets.
+  const locks = typeof options.tabs === "object" ? options.tabs : browserTabs();
+  const loadOrCreate = (dbName: string, store: IdentityStore, exportable?: boolean) =>
+    loadOrCreateIdentity(store, {
+      ...(exportable && { exportable }),
+      lock:
+        locks &&
+        ((create) => locks.lock(`${dbName}-create`, {}, () => create()) as Promise<PlexusIdentity>),
+    });
+
   let identity = identityOptions.node;
   if (!identity) {
     // Une clé pour tout le navigateur si ses onglets partagent le nœud ; sinon, une par onglet.
     const dbName = browserNode ? `${namespace}-node` : `${namespace}-node-${tabKey()}`;
     const nodes = await storeFor(dbName, identityOptions);
     storage.node = nodes.mode;
-    identity = await loadOrCreateIdentity(nodes.store);
+    identity = await loadOrCreate(dbName, nodes.store);
   }
   const nodeIdentity = identity;
   const certificateKey = `${namespace}-certificate-${nodeIdentity.nodeId}`;
@@ -387,7 +397,10 @@ async function startNode(
     }
   };
   const deviceKey = async (): Promise<PlexusIdentity> =>
-    loadOrCreateIdentity((await storeFor(`${namespace}-device`, identityOptions)).store);
+    loadOrCreate(
+      `${namespace}-device`,
+      (await storeFor(`${namespace}-device`, identityOptions)).store,
+    );
   const remember = (user: PlexusUser) => kv.setItem(certificateKey, JSON.stringify(user));
 
   let userIdentity = identityOptions.user;
@@ -431,7 +444,7 @@ async function startNode(
         }
         storage.user = "invited";
       } else {
-        userIdentity = await loadOrCreateIdentity(users.store, { exportable: true });
+        userIdentity = await loadOrCreate(`${namespace}-user`, users.store, true);
         storage.user = users.mode;
       }
     }

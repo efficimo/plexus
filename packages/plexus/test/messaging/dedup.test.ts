@@ -22,6 +22,15 @@ describe("ExpiringMap", () => {
     assert.equal(map.size, 1, "l'entrée expirée est retirée à l'écriture suivante");
   });
 
+  it("delete retire une entrée avant son échéance", () => {
+    const time = clock();
+    const map = new ExpiringMap<true>({ now: time.now });
+    map.set("a", true, time.now() + 1_000);
+    map.delete("a");
+    assert.equal(map.has("a"), false);
+    assert.equal(map.size, 0);
+  });
+
   it("au plafond, oublie la plus ancienne et le signale", () => {
     const time = clock();
     const forgotten: string[] = [];

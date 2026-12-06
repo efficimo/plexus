@@ -270,7 +270,26 @@ export class GatewayHost {
         return;
     }
     const tab = this.tabs.get(frame.from);
-    if (!tab) return;
+    if (!tab) {
+      // Onglet inconnu (tenu pour fermé, ou arrivé avant une reprise) : son opération échoue
+      // tout de suite, au lieu de rester en attente chez lui. Directement sur le canal : `post`
+      // se tait quand le gateway se croit seul.
+      if (frame.kind === "op") {
+        const error = new PlexusStateError("The gateway tab does not know this tab");
+        try {
+          this.channel.post({
+            kind: "result",
+            to: frame.from,
+            id: frame.id,
+            ok: false,
+            error: toWireError(error),
+          } satisfies GatewayFrame);
+        } catch {
+          // Canal fermé : l'onglet n'attend plus.
+        }
+      }
+      return;
+    }
     switch (frame.kind) {
       case "handlers":
         this.setHandlers(frame.from, tab, frame.types);

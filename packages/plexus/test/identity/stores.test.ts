@@ -8,8 +8,12 @@ import {
   EncryptedIdentityStore,
   type KeyValueStorage,
 } from "../../src/identity/stores/EncryptedIdentityStore.js";
-import { loadOrCreateIdentity } from "../../src/identity/stores/IdentityStore.js";
+import {
+  type IdentityStore,
+  loadOrCreateIdentity,
+} from "../../src/identity/stores/IdentityStore.js";
 import { IndexedDbIdentityStore } from "../../src/identity/stores/IndexedDbIdentityStore.js";
+import { MemoryTabs } from "../../src/tabs/environment.js";
 
 function memoryStorage(): KeyValueStorage & { data: Map<string, string> } {
   const data = new Map<string, string>();
@@ -39,6 +43,46 @@ describe("IndexedDbIdentityStore", () => {
     const store = new IndexedDbIdentityStore({ dbName: `t-${crypto.randomUUID()}` });
     await store.save(await PlexusIdentity.generate({ exportable: true }));
     assert.equal((await store.load())?.exportable, true);
+  });
+});
+
+describe("loadOrCreateIdentity", () => {
+  /** Un stockage partagé et lent : deux onglets peuvent le lire vide en même temps. */
+  function sharedStore(): IdentityStore {
+    let saved: PlexusIdentity | null = null;
+    const pause = () => new Promise((resolve) => setTimeout(resolve, 10));
+    return {
+      async load() {
+        await pause();
+        return saved;
+      },
+      async save(identity) {
+        await pause();
+        saved = identity;
+      },
+      async clear() {
+        saved = null;
+      },
+    };
+  }
+
+  it("sans verrou, deux onglets ouverts ensemble créent chacun leur clé", async () => {
+    const store = sharedStore();
+    const [a, b] = await Promise.all([loadOrCreateIdentity(store), loadOrCreateIdentity(store)]);
+    assert.notEqual(a.nodeId, b.nodeId);
+  });
+
+  it("avec le verrou, une seule clé est créée et les deux onglets la partagent", async () => {
+    const store = sharedStore();
+    const tabs = new MemoryTabs();
+    const lock = (create: () => Promise<PlexusIdentity>) =>
+      tabs.lock("plexus-user-create", {}, create) as Promise<PlexusIdentity>;
+    const [a, b] = await Promise.all([
+      loadOrCreateIdentity(store, { lock }),
+      loadOrCreateIdentity(store, { lock }),
+    ]);
+    assert.equal(a.nodeId, b.nodeId);
+    assert.equal((await store.load())?.nodeId, a.nodeId);
   });
 });
 

@@ -40,6 +40,10 @@ export class ExpiringMap<V> {
     return this.get(key) !== undefined;
   }
 
+  delete(key: string): void {
+    this.entries.delete(key);
+  }
+
   set(key: string, value: V, expiresAt: number): void {
     this.prune();
     this.entries.delete(key);
