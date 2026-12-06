@@ -157,5 +157,8 @@ export function errorText(reason: string): string {
     return "La connexion n'a pas abouti à temps : vos réseaux ne se joignent peut-être pas directement.";
   }
   if (/refused|rejected/i.test(reason)) return "La connexion a été refusée.";
+  if (/not addressed/i.test(reason)) {
+    return "Ce lien ne s'adresse pas à ce navigateur : il doit s'ouvrir chez la personne qui l'attend.";
+  }
   return reason;
 }
