@@ -1,4 +1,9 @@
-import { ConstellationGraph, MessageLog, useObservableValue } from "@efficimo/constellation";
+import {
+  ConstellationGraph,
+  MessageLog,
+  UserList,
+  useObservableValue,
+} from "@efficimo/constellation";
 import { type DeviceInvite, type Mesh, Plexus, type StorageModes } from "@efficimo/plexus";
 import { type ChangeEvent, useEffect, useState } from "react";
 import {
@@ -195,6 +200,7 @@ export default function App() {
         )}
         {error && <p role="alert">{error}</p>}
         <ConstellationGraph mesh={mesh} />
+        <UserList mesh={mesh} />
         <MessageLog mesh={mesh} />
       </main>
     );

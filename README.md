@@ -521,12 +521,19 @@ Nodes do not trust the lobby: every presence entry and signal is checked against
 ### React visualisation
 
 ```tsx
-import { ConstellationGraph, MessageLog, useCapacity, usePeers } from "@efficimo/constellation";
+import {
+  ConstellationGraph,
+  MessageLog,
+  UserList,
+  useCapacity,
+  usePeers,
+} from "@efficimo/constellation";
 
 function App({ mesh }) {
   return (
     <>
       <ConstellationGraph mesh={mesh} />
+      <UserList mesh={mesh} />
       <MessageLog mesh={mesh} maxEntries={100} />
     </>
   );
