@@ -52,6 +52,8 @@ export { MemoryLobby } from "./lobby/MemoryLobby.js";
 export { MultiLobby } from "./lobby/MultiLobby.js";
 export type { ReadonlyObservable, ReadonlyObservableValue } from "./observable.js";
 export { Plexus } from "./Plexus.js";
+export type { Rate, RateLimits, RateOptions, RatePreset } from "./rate/limits.js";
+export { RATE_PRESETS } from "./rate/limits.js";
 export type { TabChannel, TabEnvironment } from "./tabs/environment.js";
 export { browserTabs, MemoryTabs } from "./tabs/environment.js";
 export type { TabRole } from "./tabs/protocol.js";

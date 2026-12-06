@@ -2,6 +2,7 @@ import type * as z from "zod/mini";
 import type { PlexusIdentity, PublicKeyJwk } from "./identity/PlexusIdentity.js";
 import type { PlexusUser, UserMetadata } from "./identity/user.js";
 import type { Lobby } from "./lobby/Lobby.js";
+import type { RateOptions } from "./rate/limits.js";
 import type { PeerTransport } from "./transport/PeerTransport.js";
 import type {
   HopAttestationSchema,
@@ -100,6 +101,12 @@ export interface PlexusConfig {
   pendingTtlMs?: number;
   /** Écart toléré entre l'horodatage d'un message et l'horloge locale (défaut : 5 min). */
   replayWindowMs?: number;
+  /**
+   * Limites de débit par voisin direct et par utilisateur émetteur (`docs/rate-limit.md`) : un
+   * preset, un preset surchargé champ par champ, ou `false` pour aucune limite. Défaut :
+   * `"balanced"`.
+   */
+  rate?: RateOptions;
 }
 
 /**
@@ -112,7 +119,8 @@ export interface PlexusConfig {
  * - `badSignature` : signature de l'émetteur invalide ;
  * - `badRoute` : chaîne d'attestations des relais invalide ou incohérente avec le lien direct ;
  * - `badPayload` : message adressé dont le corps n'est pas chiffré, ou indéchiffrable ;
- * - `duplicate` : copie d'un message déjà livré (même `dedupId`, voir `Stamps`).
+ * - `duplicate` : copie d'un message déjà livré (même `dedupId`, voir `Stamps`) ;
+ * - `rateLimited` : l'utilisateur émetteur dépasse sa limite de débit (`PlexusConfig.rate`).
  */
 export type DropReason =
   | "loop"
@@ -123,7 +131,8 @@ export type DropReason =
   | "badSignature"
   | "badRoute"
   | "badPayload"
-  | "duplicate";
+  | "duplicate"
+  | "rateLimited";
 
 /** Pair candidat soumis à `PlexusConfig.acceptPeer`. Sa clé a déjà été vérifiée. */
 export interface PeerCandidate {

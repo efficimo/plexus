@@ -98,6 +98,8 @@ each one reaches the opposite node through a relay (`relayé`, `via …`).
 | Messages signed by their sender, replay protection, `accept` access control                | ✅         |
 | Relays sign their passage; signed list of nodes to avoid, checked on arrival               | ✅         |
 | Signed end-to-end acknowledgements, neighbour reputation (black-hole defence)              | ⏳ planned |
+| Rate limits per direct neighbour and per sending user, presets, Sybil bucket               | ✅         |
+| Announced limits, sending queue, per-type and per-peer overrides                           | ⏳ planned |
 | One node per browser, shared by its tabs (Web Locks election)                              | ✅         |
 | Gateway handover when the tab holding the node closes                                      | ✅         |
 | Message errors per stream: `subscribe(…).catch(…).finally(…)`                              | ✅         |
@@ -284,6 +286,35 @@ Each node opens at most `limits.maxDirect` direct links and reaches the others t
   A `broadcast` has no single recipient and stays readable by the whole mesh.
 - `accept` decides who may open a direct link with the node — the hook for an allow-list. The
   candidate carries its verified `userId`, so the list can name users rather than devices.
+
+#### Rate limits
+
+Every node bounds what it accepts, per direct neighbour and per sending user, so that a node that
+joins the mesh cannot drown it. Active by default with the `balanced` preset:
+
+```typescript
+await Plexus.connect(lobby, { limits: { rate: "strict" } }); // "balanced", "strict", "trusted", "realtime"
+await Plexus.connect(lobby, {
+  limits: { rate: { preset: "trusted", perOrigin: { broadcasts: 50 } } },
+});
+await Plexus.connect(lobby, { limits: { rate: false } }); // no limit at all
+```
+
+- **Per link**, checked before decoding or verifying anything: frames and bytes per second from
+  each direct neighbour, relayed traffic included. Excess frames are dropped and reported on
+  `diagnostics.errors` (`rate limit <nodeId>`, once per second at most).
+- **Per user** (`userId`: all nodes of a user share it), checked once the signature is verified,
+  at every relay as well as on arrival: messages addressed to this node, `broadcast` (counted at
+  every hop, so a flood stops at the first one), relayed traffic (`relayFactor` × the limit), and
+  requests in progress.
+- **Strangers** — users none of whose nodes has been a direct peer for `strangerMs` — also share
+  one common bucket: a thousand fake identities get one small budget between them.
+- Over the limit, a message is dropped with the reason `rateLimited` (`diagnostics.dropped`, and
+  `.catch` with `kind: "dropped"`); a request fails for the caller with
+  `{ error: "RATE_LIMITED", retryAfter }`, as long as answering does not amplify a flood.
+
+Announcing limits, a sending queue, per-type and per-peer overrides are designed in
+[`docs/rate-limit.md`](docs/rate-limit.md) and come next.
 
 #### Nodes to avoid, accountable relays
 
