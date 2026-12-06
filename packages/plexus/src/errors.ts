@@ -44,8 +44,8 @@ export class PlexusLobbyError extends Error {
 
 /** Opération impossible dans l'état courant du nœud (pas encore rejoint, ou déjà quitté). */
 export class PlexusStateError extends Error {
-  constructor(message: string) {
-    super(message);
+  constructor(message: string, options?: { cause?: unknown }) {
+    super(message, options);
     this.name = "PlexusStateError";
   }
 }
@@ -55,5 +55,13 @@ export class PlexusIdentityError extends Error {
   constructor(message: string, options?: { cause?: unknown }) {
     super(message, options);
     this.name = "PlexusIdentityError";
+  }
+}
+
+/** Ajout d'appareil impossible : invitation invalide, expirée, déjà utilisée ou refusée. */
+export class PlexusInviteError extends Error {
+  constructor(message: string, options?: { cause?: unknown }) {
+    super(message, options);
+    this.name = "PlexusInviteError";
   }
 }

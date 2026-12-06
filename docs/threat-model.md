@@ -207,8 +207,17 @@ ce navigateur.
   métadonnées du profil (`name`…) sont signées par la même clé, mais restent **déclaratives** :
   deux utilisateurs peuvent choisir le même `name`. Seul le `userId` fait foi.
 - **Pas de révocation.** Un certificat de nœud reste valide tant que la clé utilisateur n'est pas
-  remplacée : un appareil perdu reste rattaché à l'utilisateur. Une liste de révocation signée
-  (ou des certificats à durée limitée) viendra plus tard.
+  remplacée : un appareil perdu reste rattaché à l'utilisateur. Il en va de même d'une
+  délégation d'appareil : le navigateur invité peut faire certifier de nouveaux nœuds tant qu'un
+  appareil qui détient la clé répond. Une liste de révocation signée (ou des certificats à durée
+  limitée) viendra plus tard.
+- **Invitations.** Le jeton d'invitation vaut la qualité de membre de l'utilisateur jusqu'à son
+  usage ou son échéance (10 min par défaut) : qui l'intercepte avant le destinataire rejoint
+  l'utilisateur à sa place. Il est à usage unique (retiré dès sa première présentation, acceptée
+  ou non) et le secret ne circule que chiffré pour l'invitant. L'option `confirm` (code à 6
+  chiffres comparé sur les deux écrans) ferme ce trou. Un appareil invité ne détient pas la clé
+  utilisateur : il n'obtient une signature (profil, nouvelle invitation) qu'en la demandant à un
+  appareil qui la détient, qui vérifie que la demande vient d'un nœud de l'utilisateur.
 - Un relais peut retenir une annonce et propager un **profil plus ancien** encore valablement
   signé, jusqu'à l'annonce suivante. Il ne peut pas en fabriquer un.
 - Les adresses IP sont visibles des pairs directs (candidats ICE) et du serveur STUN/TURN.

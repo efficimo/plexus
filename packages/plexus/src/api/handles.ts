@@ -1,11 +1,18 @@
 import { Observable, ObservableValue, type SubscriptionInterface } from "@efficimo/observable";
 import { PlexusStateError } from "../errors.js";
 import { exportIdentityBackup, type IdentityBackup } from "../identity/backup.js";
-import type { PlexusIdentity } from "../identity/PlexusIdentity.js";
-import { signProfile, type UserMetadata } from "../identity/user.js";
+import type { UserMetadata } from "../identity/user.js";
 import type { ReadonlyObservable, ReadonlyObservableValue } from "../observable.js";
 import type { Plexus } from "../Plexus.js";
 import type { MessageRoute, NodeEntry, PeerState, UserEntry } from "../types.js";
+import {
+  type DeviceInvite,
+  DeviceRequest,
+  type InviteOptions,
+  type KeyHolder,
+  parseRelayedInvite,
+  parseRelayedProfile,
+} from "./devices.js";
 
 /** État d'un pair : celui de `NodeEntry`, plus `gone` une fois sorti du maillage. */
 export type PeerStatus = PeerState | "gone";
@@ -71,10 +78,19 @@ export interface User {
 
 /** L'utilisateur local : ce que seul le détenteur de la clé utilisateur peut faire. */
 export interface MyUser extends User {
-  /** Cet appareil détient-il la clé utilisateur ? */
+  /** Cet appareil détient-il la clé utilisateur ? Faux sur un appareil invité. */
   readonly holdsKey: boolean;
-  /** Signe un nouveau profil et le publie. */
+  /**
+   * Signe un nouveau profil et le publie. Sans la clé, la signature est demandée à un de mes
+   * appareils qui la détient (`PlexusStateError` si aucun n'est joignable).
+   */
   setProfile(metadata: UserMetadata): Promise<void>;
+  /**
+   * Invite un nouvel appareil à rejoindre cet utilisateur : `Plexus.connect(lobby, { invite })`
+   * sur l'appareil, avec `token`. Usage unique. Sans la clé, l'invitation est créée par un de mes
+   * appareils qui la détient (sans `confirm`).
+   */
+  inviteDevice(options?: InviteOptions): Promise<DeviceInvite>;
   /** Sauvegarde de la clé utilisateur, chiffrée par phrase de passe (clé exportable seulement). */
   exportBackup(passphrase: string): Promise<IdentityBackup>;
 }
@@ -187,29 +203,51 @@ export class MyUserHandle extends UserHandle implements MyUser {
     userId: string,
     metadata: UserMetadata,
     private readonly plexus: Plexus,
-    private readonly identity?: PlexusIdentity,
+    private readonly keyHolder?: KeyHolder,
   ) {
     super(userId, metadata);
+    keyHolder?.profiles.subscribe((profile) => setIfChanged(this.profile$, profile.metadata));
   }
 
   get holdsKey(): boolean {
-    return this.identity !== undefined;
+    return this.keyHolder !== undefined;
   }
 
   async setProfile(metadata: UserMetadata): Promise<void> {
-    const identity = this.requireKey();
-    const profile = await signProfile(identity, metadata);
-    await this.plexus.updateProfile(profile);
+    const profile = this.keyHolder
+      ? await this.keyHolder.setProfile(metadata)
+      : await parseRelayedProfile(await this.relay(DeviceRequest.profile, { metadata }));
+    // Relayé : le profil arrive aussi par le maillage, mais on l'adopte sans attendre.
+    if (!this.keyHolder && profile.issuedAt > this.plexus.user.profile.issuedAt) {
+      await this.plexus.updateProfile(profile);
+    }
     setIfChanged(this.profile$, profile.metadata);
   }
 
-  async exportBackup(passphrase: string): Promise<IdentityBackup> {
-    return exportIdentityBackup(this.requireKey(), passphrase);
+  async inviteDevice(options: InviteOptions = {}): Promise<DeviceInvite> {
+    if (this.keyHolder) return this.keyHolder.createInvite(options);
+    if (options.confirm) {
+      throw new PlexusStateError("confirm needs the user key on this device");
+    }
+    return parseRelayedInvite(
+      await this.relay(DeviceRequest.createInvite, { ttlMs: options.ttlMs }),
+    );
   }
 
-  private requireKey(): PlexusIdentity {
-    if (!this.identity) throw new PlexusStateError("This device does not hold the user key");
-    return this.identity;
+  async exportBackup(passphrase: string): Promise<IdentityBackup> {
+    if (!this.keyHolder) throw new PlexusStateError("This device does not hold the user key");
+    return exportIdentityBackup(this.keyHolder.identity, passphrase);
+  }
+
+  /** Requête à mes autres nœuds : la réponse du premier qui détient la clé l'emporte. */
+  private async relay(type: string, body: unknown): Promise<unknown> {
+    const nodes = this.nodes$.getValue();
+    try {
+      if (nodes.length === 0) throw new Error("no other node of this user is reachable");
+      return await Promise.any(nodes.map((peer) => peer.request(type, body)));
+    } catch (cause) {
+      throw new PlexusStateError("No reachable device holds the user key", { cause });
+    }
   }
 }
 
@@ -230,14 +268,9 @@ export class Directory {
   constructor(
     readonly plexus: Plexus,
     readonly defaults: HandleDefaults,
-    userIdentity?: PlexusIdentity,
+    keyHolder?: KeyHolder,
   ) {
-    this.myUser = new MyUserHandle(
-      plexus.userId,
-      plexus.user.profile.metadata,
-      plexus,
-      userIdentity,
-    );
+    this.myUser = new MyUserHandle(plexus.userId, plexus.user.profile.metadata, plexus, keyHolder);
     this.me = { nodeId: plexus.nodeId, user: this.myUser };
     this.subscriptions = [
       plexus.nodes.subscribe(() => this.reconcile()),

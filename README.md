@@ -101,6 +101,7 @@ one reaches the opposite node through a relay (`relayé`, `via …`).
 | Cryptographic identity (`nodeId` = public key fingerprint), signed presence and signalling | ✅         |
 | Users: `userId` = user key fingerprint, certified nodes, signed public profile             | ✅         |
 | End-to-end encryption of addressed messages, even through relays                           | ✅         |
+| Adding a device by invite, without the user key leaving its browser                        | ✅         |
 
 ### Install
 
@@ -282,6 +283,37 @@ survives a reload. `mesh.me.user.nodes` lists my other nodes.
 
 The user key is the one to back up; a node key can be re-created, then certified again. A
 certificate cannot be revoked yet: a lost device stays certified until the user key is replaced.
+
+#### Adding a device
+
+The user key never leaves the browser that created it: on a phone, `connect` would create
+another one — another person. An already connected device invites the phone instead:
+
+```typescript
+// On the laptop
+const invite = await mesh.me.user.inviteDevice({
+  confirm: ({ code }) => window.confirm(`Code ${code}: accept this device?`), // optional
+});
+showQrCode(`https://app.example/join?invite=${invite.token}`); // single use, 10 min by default
+
+// On the phone
+const mesh = await Plexus.connect(lobby, {
+  invite: token,
+  onInviteCode: (code) => show(code), // the same code as on the laptop
+});
+mesh.me.user.userId; // the laptop's user
+mesh.me.user.holdsKey; // false: the user key did not travel
+```
+
+The phone joins the mesh with a provisional identity, proves it knows the invite's secret (in a
+request encrypted for the inviting node), and receives a certificate for its own node, plus a
+_device delegation_: the user key vouches for a key of the phone's browser. Its other tabs use
+that delegation to get their own certificate, with no new invite. The phone itself holds no user
+key, so `setProfile` and `inviteDevice` ask a device that does (`exportBackup` fails), and fail if
+none is reachable. A browser that already holds a user key refuses an invite.
+
+While enrolling, the new node is its own provisional user: an `accept` allow-list on the
+inviting side must let it through.
 
 #### Keys and storage
 

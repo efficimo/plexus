@@ -5,6 +5,7 @@ import type { IdentityStoreMode } from "../identity/stores/detect.js";
 import type { ReadonlyObservable, ReadonlyObservableValue } from "../observable.js";
 import type { Plexus } from "../Plexus.js";
 import type { Capacity, DropReason, MessageRoute, PlexusEnvelope, Stamps } from "../types.js";
+import { KeyHolder, RESERVED_PREFIX } from "./devices.js";
 import {
   Directory,
   type Me,
@@ -22,16 +23,22 @@ export type RequestHandler<T = unknown, R = unknown> = (request: Message<T>) => 
 /** Destinataire d'un envoi : un pair, tous les nœuds d'un utilisateur, ou un `nodeId`. */
 export type Recipient = Peer | User | string;
 
-/** Où sont gardées les clés : `provided` quand l'application les a fournies. */
+/**
+ * Où sont gardées les clés : `provided` quand l'application les a fournies, `invited` pour un
+ * appareil invité, qui n'a pas la clé utilisateur mais un certificat signé par elle.
+ */
 export interface StorageModes {
-  user: IdentityStoreMode | "provided";
+  user: IdentityStoreMode | "provided" | "invited";
   node: IdentityStoreMode | "provided";
 }
 
 export interface MeshOptions {
   /** Renseigné par `Plexus.connect`. */
   storage?: StorageModes;
-  /** Clé utilisateur, pour `me.user.setProfile` et `exportBackup`. */
+  /**
+   * Clé utilisateur : `me.user.setProfile`, `inviteDevice`, `exportBackup`, et réponses aux autres
+   * nœuds de l'utilisateur qui ne la détiennent pas.
+   */
   userIdentity?: PlexusIdentity;
   /** Nœuds à éviter par défaut pour chaque envoi. */
   avoid?: string[];
@@ -75,6 +82,7 @@ export class Mesh {
   private readonly handlers = new Map<string, RequestHandler>();
   private readonly subscriptions: SubscriptionInterface[];
   private readonly avoid: string[];
+  private readonly keyHolder?: KeyHolder;
 
   constructor(
     readonly plexus: Plexus,
@@ -82,7 +90,8 @@ export class Mesh {
   ) {
     this.avoid = options.avoid ?? [];
     this.storage = options.storage ?? { user: "provided", node: "provided" };
-    this.directory = new Directory(plexus, { avoid: this.avoid }, options.userIdentity);
+    this.keyHolder = options.userIdentity && new KeyHolder(options.userIdentity, plexus);
+    this.directory = new Directory(plexus, { avoid: this.avoid }, this.keyHolder);
     this.peers = this.directory.peers$;
     this.users = this.directory.users$;
     this.me = this.directory.me;
@@ -102,6 +111,16 @@ export class Mesh {
         this.messages$.next(message);
       }),
       plexus.onRequest.subscribe(({ stamps, body, user, route, reply, fail }) => {
+        if (stamps.type.startsWith(RESERVED_PREFIX)) {
+          // Requêtes d'appareils : traitées ici, jamais par l'application.
+          const handled = this.keyHolder?.handle(stamps.type, stamps.from, user?.userId, body);
+          if (!handled) {
+            fail({ error: this.keyHolder ? NO_HANDLER : "NO_USER_KEY", type: stamps.type });
+            return;
+          }
+          handled.then(reply, (error) => fail(errorPayload(error)));
+          return;
+        }
         const handler = this.handlers.get(stamps.type);
         if (!handler) {
           fail({ error: NO_HANDLER, type: stamps.type });
@@ -163,6 +182,9 @@ export class Mesh {
     type: string,
     handler: RequestHandler<T, R>,
   ): SubscriptionInterface {
+    if (type.startsWith(RESERVED_PREFIX)) {
+      throw new PlexusStateError(`"${RESERVED_PREFIX}" types are reserved`);
+    }
     if (this.handlers.has(type)) {
       throw new PlexusStateError(`A handler is already registered for "${type}"`);
     }

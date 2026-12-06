@@ -1,4 +1,5 @@
 export type { ConnectIdentityOptions, ConnectOptions } from "./api/connect.js";
+export type { DeviceInvite, InviteOptions } from "./api/devices.js";
 export type {
   Me,
   MeshNode,
@@ -21,6 +22,7 @@ export { Channel, Mesh, NO_HANDLER } from "./api/Mesh.js";
 export type { StandardSchema } from "./api/schema.js";
 export { PlexusValidationError } from "./api/schema.js";
 export {
+  PlexusInviteError,
   PlexusLobbyError,
   PlexusNoRouteError,
   PlexusRemoteError,
@@ -67,6 +69,7 @@ export type {
 } from "./types.js";
 export {
   ControlFrameSchema,
+  DeviceDelegationSchema,
   HopAttestationSchema,
   IdentityBackupSchema,
   MAX_AVOID,
