@@ -374,8 +374,9 @@ grouped in `mesh.users`: `mesh.me.user.nodes` lists them.
 ones first, then from the most recently seen, each with `online`, `lastSeen` and their latest
 profile. It keeps 500 users for 30 days (`connect({ seen: { maxUsers, ttlMs } })`), forgets those
 never met as a direct peer first, and `mesh.forget(userId?)` erases one user or all of them;
-`seen: false` keeps online users only. It lives in memory for now (see
-[docs/seen.md](docs/seen.md)).
+`seen: false` keeps online users only. The book survives a reload: it is stored in IndexedDB
+(`<namespace>-seen`, written by the tab holding the node) and every profile is verified again
+when read; with `identity.store: "memory"` it stays in memory. See [docs/seen.md](docs/seen.md).
 
 ```typescript
 mesh.seen.subscribe((users) => {

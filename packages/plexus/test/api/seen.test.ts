@@ -1,10 +1,13 @@
+import "fake-indexeddb/auto";
 import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
+import { createCache } from "@efficimo/cache";
 import type { ConnectOptions } from "../../src/api/connect.js";
 import type { Mesh } from "../../src/api/Mesh.js";
-import { SeenBook, type SeenOptions } from "../../src/api/seen.js";
+import { SeenBook, type SeenOptions, type SeenRecord } from "../../src/api/seen.js";
+import { type SeenStorage, SeenSync } from "../../src/api/seenStore.js";
 import { PlexusIdentity } from "../../src/identity/PlexusIdentity.js";
-import type { UserProfile } from "../../src/identity/user.js";
+import { signProfile, type UserProfile } from "../../src/identity/user.js";
 import { MemoryLobby } from "../../src/lobby/MemoryLobby.js";
 import { Plexus } from "../../src/Plexus.js";
 import { MemoryNetwork, MemoryTransport } from "../../src/transport/MemoryTransport.js";
@@ -157,14 +160,20 @@ function world() {
   const network = new MemoryNetwork();
   const meshes: Mesh[] = [];
   return {
-    async connect(name: string, options: Pick<ConnectOptions, "seen"> = {}): Promise<Mesh> {
-      const node = await PlexusIdentity.generate();
+    async connect(
+      name: string,
+      options: Pick<ConnectOptions, "seen"> & {
+        node?: PlexusIdentity;
+        identity?: ConnectOptions["identity"];
+      } = {},
+    ): Promise<Mesh> {
+      const { node = await PlexusIdentity.generate(), identity, ...rest } = options;
       const mesh = await Plexus.connect(lobby, {
         profile: { name },
-        identity: { store: "memory", node },
+        identity: { store: "memory", ...identity, node },
         transport: new MemoryTransport(network, node.nodeId),
         timing: { connectTimeoutMs: 500, retryDelayMs: 100, routeAdvertIntervalMs: 100 },
-        ...options,
+        ...rest,
       });
       meshes.push(mesh);
       return mesh;
@@ -211,5 +220,132 @@ describe("mesh.seen", () => {
     await waitFor(() => seenOf(alice, bob)?.online === true, { label: "bob en ligne" });
     await bob.close();
     await waitFor(() => seenOf(alice, bob) === undefined, { label: "bob oublié" });
+  });
+});
+
+// --- Rangé d'une session à l'autre ---
+
+/** Un stockage en mémoire qui compte ses écritures ; `load` attend `release` s'il est fourni. */
+function memoryStorage(initial: unknown = undefined, gate?: Promise<void>) {
+  let saved = initial;
+  const storage: SeenStorage & { writes: number; saved: () => unknown } = {
+    writes: 0,
+    saved: () => saved,
+    async load() {
+      await gate;
+      return saved;
+    },
+    async save(records) {
+      storage.writes++;
+      saved = structuredClone(records);
+    },
+    close() {},
+  };
+  return storage;
+}
+
+describe("Carnet rangé", () => {
+  let w: ReturnType<typeof world>;
+  afterEach(async () => {
+    await w?.teardown();
+  });
+
+  it("retrouve les utilisateurs partis après un redémarrage", async () => {
+    w = world();
+    const browser = { store: "auto" as const, namespace: `ns-${crypto.randomUUID()}` };
+    const node = await PlexusIdentity.generate();
+    const alice = await w.connect("alice", { node, identity: browser });
+    const bob = await w.connect("bob");
+    await waitFor(() => seenOf(alice, bob)?.online === true, { label: "bob en ligne" });
+    await bob.close();
+    await alice.close();
+
+    const reopened = await w.connect("alice", { node, identity: browser });
+    await waitFor(() => seenOf(reopened, bob) !== undefined, { label: "carnet relu" });
+    assert.deepEqual(
+      { name: seenOf(reopened, bob)?.profile.name, online: seenOf(reopened, bob)?.online },
+      { name: "bob", online: false },
+    );
+
+    // Oublié, puis redémarré : il ne revient pas.
+    await reopened.forget(bob.me.user.userId);
+    await reopened.close();
+    const again = await w.connect("alice", { node, identity: browser });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal(seenOf(again, bob), undefined);
+  });
+
+  it("écarte au chargement une entrée modifiée", async () => {
+    const ada = await PlexusIdentity.generate();
+    const profile = await signProfile(ada, { name: "Ada" });
+    const forged = { ...profile, metadata: { name: "Mallory" } };
+    const namespace = `ns-${crypto.randomUUID()}`;
+    const cache = createCache({ name: `${namespace}-seen`, namespace: "seen", locks: null });
+    await cache.set("users", [
+      { profile, lastSeen: Date.now(), direct: true },
+      { profile: forged, lastSeen: Date.now(), direct: true },
+      { profile: { userId: "x" }, lastSeen: 3 },
+    ]);
+    cache.close();
+
+    w = world();
+    const mesh = await w.connect("alice", { identity: { store: "auto", namespace } });
+    await waitFor(() => mesh.seen.getValue().length > 0, { label: "carnet relu" });
+    assert.deepEqual(
+      mesh.seen.getValue().map((user) => user.profile.name),
+      ["Ada"],
+    );
+  });
+
+  it("n'écrit rien avant d'avoir relu le carnet", async () => {
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const ada = await PlexusIdentity.generate();
+    const saved: SeenRecord[] = [
+      { profile: await signProfile(ada, { name: "Ada" }), lastSeen: Date.now(), direct: true },
+    ];
+    const storage = memoryStorage(saved, gate);
+    const b = new SeenBook(() => "me");
+    const sync = new SeenSync(
+      b,
+      storage,
+      () => true,
+      () => {},
+    );
+    const loading = sync.load();
+    b.observe(...mesh({ bob: { name: "Bob" } }));
+    sync.changed(true);
+    await sync.flush();
+    assert.equal(storage.writes, 0, "l'écriture aurait remplacé Ada par Bob");
+
+    release();
+    await loading;
+    await sync.flush();
+    assert.deepEqual(
+      (storage.saved() as SeenRecord[]).map((record) => record.profile.metadata.name).sort(),
+      ["Ada", "Bob"],
+    );
+  });
+
+  it("un onglet qui ne porte pas le nœud n'écrit pas, sauf pour oublier", async () => {
+    const storage = memoryStorage([]);
+    const b = new SeenBook(() => "me");
+    const sync = new SeenSync(
+      b,
+      storage,
+      () => false,
+      () => {},
+    );
+    await sync.load();
+    b.observe(...mesh({ bob: { name: "Bob" } }));
+    sync.changed(true);
+    await sync.flush();
+    assert.equal(storage.writes, 0);
+
+    b.forget("bob");
+    await sync.forgotten();
+    assert.equal(storage.writes, 1);
   });
 });

@@ -21,6 +21,7 @@ import { DeviceDelegationSchema, PlexusUserSchema } from "../wire.js";
 import { certifyByDelegation, redeemInvite } from "./devices.js";
 import { Mesh, type StorageModes } from "./Mesh.js";
 import type { SeenOptions } from "./seen.js";
+import { cacheSeenStorage, type SeenStorage } from "./seenStore.js";
 
 export interface ConnectIdentityOptions {
   /** Clé utilisateur déjà chargée. Défaut : rechargée, ou créée (exportable) et rangée. */
@@ -62,7 +63,8 @@ export interface ConnectOptions {
   /** Nœuds à éviter par défaut pour chaque envoi. */
   avoid?: string[];
   /**
-   * Carnet des utilisateurs vus (`mesh.seen`). Défaut : actif, 500 utilisateurs, 30 jours.
+   * Carnet des utilisateurs vus (`mesh.seen`). Défaut : actif, 500 utilisateurs, 30 jours, rangé
+   * dans IndexedDB (`<namespace>-seen`) sauf avec `identity.store: "memory"`.
    * `false` : `seen` ne contient que les utilisateurs en ligne.
    */
   seen?: false | SeenOptions;
@@ -202,6 +204,14 @@ function lockWith(
   });
 }
 
+/** Le carnet est rangé dans IndexedDB (`<namespace>-seen`), sauf en mémoire ou s'il est coupé. */
+function seenStorageFor(options: ConnectOptions): SeenStorage | undefined {
+  const identity = options.identity ?? {};
+  if (options.seen === false || identity.store === "memory") return undefined;
+  if (typeof indexedDB === "undefined") return undefined;
+  return cacheSeenStorage(`${identity.namespace ?? "plexus"}-seen`);
+}
+
 /** Voir `Plexus.connect`. */
 export async function connect(lobby: Lobby, options: ConnectOptions = {}): Promise<Mesh> {
   const environment = tabEnvironment(options);
@@ -211,6 +221,7 @@ export async function connect(lobby: Lobby, options: ConnectOptions = {}): Promi
       userIdentity: node.userIdentity,
       avoid: options.avoid,
       seen: options.seen,
+      seenStorage: seenStorageFor(options),
       storage: node.storage,
     });
     await node.plexus.join();
@@ -307,6 +318,7 @@ async function connectTab(
     userIdentity: keys.userIdentity,
     avoid: options.avoid,
     seen: options.seen,
+    seenStorage: seenStorageFor(options),
     storage: keys.storage,
     tabs: opened.link,
     plexus: () => opened.plexus,
