@@ -1,6 +1,6 @@
-import { MemoryBeacon } from "../src/beacon/MemoryBeacon.js";
 import { PlexusIdentity } from "../src/identity/PlexusIdentity.js";
 import { createPlexusUser } from "../src/identity/user.js";
+import { MemoryLobby } from "../src/lobby/MemoryLobby.js";
 import { Plexus } from "../src/Plexus.js";
 import { MemoryNetwork, MemoryTransport } from "../src/transport/MemoryTransport.js";
 import type { PlexusConfig } from "../src/types.js";
@@ -35,11 +35,15 @@ export function crash(node: Plexus): void {
 
 /** Un lobby et un réseau en mémoire partagés, et des nœuds aux intervalles courts. */
 export function memoryMesh(overrides: Partial<PlexusConfig> = {}) {
-  const beacon = new MemoryBeacon();
+  const lobby = MemoryLobby.create({
+    announceIntervalMs: 50,
+    discoveryIntervalMs: 20,
+    signalPollIntervalMs: 10,
+  });
   const network = new MemoryNetwork();
   const nodes: Plexus[] = [];
   return {
-    beacon,
+    lobby,
     network,
     nodes,
     /**
@@ -54,11 +58,8 @@ export function memoryMesh(overrides: Partial<PlexusConfig> = {}) {
       const node = new Plexus({
         identity,
         user: await createPlexusUser(userIdentity ?? identity, identity, { name: `user-${label}` }),
-        beacon,
+        lobby,
         transport: new MemoryTransport(network, identity.nodeId),
-        announceIntervalMs: 50,
-        discoveryIntervalMs: 20,
-        signalPollIntervalMs: 10,
         connectTimeoutMs: 500,
         retryDelayMs: 100,
         requestTimeoutMs: 500,

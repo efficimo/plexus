@@ -1,9 +1,18 @@
-import type { BeaconProvider, PresenceEntry, SignalMessage } from "./BeaconProvider.js";
+import type { Lobby, LobbyIntervals, LobbyOptions, PresenceEntry, SignalMessage } from "./Lobby.js";
 
-/** Lobby en mémoire, partagé entre plusieurs nœuds d'un même processus. Pour les tests. */
-export class MemoryBeacon implements BeaconProvider {
+/** Lobby en mémoire, partagé entre plusieurs nœuds d'un même processus. Pour les tests et les démos. */
+export class MemoryLobby implements Lobby {
+  readonly intervals: Partial<LobbyIntervals>;
   private readonly entries = new Map<string, PresenceEntry>();
   private readonly signals = new Map<string, SignalMessage[]>();
+
+  static create(options: LobbyOptions = {}): MemoryLobby {
+    return new MemoryLobby(options);
+  }
+
+  constructor(options: LobbyOptions = {}) {
+    this.intervals = options;
+  }
 
   async announce(entry: PresenceEntry): Promise<void> {
     this.entries.set(entry.nodeId, { ...entry });

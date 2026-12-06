@@ -1,0 +1,434 @@
+# Proposition d'API : simple par défaut, configurable en profondeur
+
+> Statut : étapes 1 à 5 du [découpage](#découpage-proposé) implémentées ; 6 et 7 restent à faire.
+> Changement d'API publique, acceptable avant 1.0. Voir [Écarts](#écarts-avec-limplémentation)
+> pour ce qui diffère de la proposition initiale.
+
+## Le principe
+
+L'intérieur de Plexus peut rester complexe : routage, signatures, attestations de relais,
+anti-rejeu, schémas. La surface doit l'être le moins possible. Trois niveaux, chacun construit
+sur le suivant :
+
+| Niveau      | Pour qui                         | Point d'entrée                                |
+| ----------- | -------------------------------- | --------------------------------------------- |
+| 1. Démarrer | « quelques lignes et ça marche » | `Plexus.connect(lobby, { profile })`          |
+| 2. Régler   | une application réelle           | les options de `connect`                      |
+| 3. Composer | tout contrôler                   | `new Plexus(config)` et les briques actuelles |
+
+Le niveau 3 est l'API d'aujourd'hui, inchangée. Les niveaux 1 et 2 sont une façade : **aucun
+changement du format réseau**.
+
+## Niveau 1 : démarrer
+
+```ts
+import { HttpLobby, Plexus } from "@efficimo/plexus";
+
+const lobby = HttpLobby.create("https://lobby.example");
+const mesh = await Plexus.connect(lobby, { profile: { name: "Kaito" } });
+
+mesh.peers.subscribe((peers) => render(peers)); // qui est là, mis à jour en direct
+
+mesh.messages.subscribe(({ from, type, body }) =>
+  console.log(from.user.profile.getValue().name, type, body),
+);
+mesh.handle("ping", () => "pong"); // la valeur retournée répond à la requête
+
+await mesh.broadcast("chat", { text: "Salut !" });
+const [peer] = mesh.peers.getValue();
+await peer.send("chat", { text: "Rien que pour toi" });
+console.log(await peer.request("ping")); // "pong"
+```
+
+`connect` prend les décisions courantes, aujourd'hui laissées à l'application (la démo les
+code elle-même) :
+
+| Décision                  | Défaut                                                               |
+| ------------------------- | -------------------------------------------------------------------- |
+| Clé utilisateur           | créée une fois par navigateur (`detectIdentityStore`, `plexus-user`) |
+| Clé de nœud               | une par navigateur (`plexus-node`), portée par l'onglet élu gateway  |
+| Onglets                   | un gateway élu par navigateur ; les autres onglets passent par lui   |
+| Stockage                  | IndexedDB, sinon chiffré, sinon mémoire (`detectIdentityStore`)      |
+| Certificat et profil      | `createPlexusUser` avec `profile`                                    |
+| Transport                 | WebRTC, serveurs STUN publics                                        |
+| Entrée dans le maillage   | `join()` fait par `connect`                                          |
+| Délais, sauts, anti-rejeu | valeurs actuelles                                                    |
+
+Sortie : `await mesh.close()`.
+
+## Le lobby : toujours un objet
+
+`connect` reçoit toujours un objet `Lobby`, créé par une fabrique : jamais une URL nue. Le lobby
+est ainsi configurable au même endroit, quel que soit son type, et une application peut fournir
+le sien.
+
+```ts
+// HTTP : l'URL, puis des options facultatives
+const lobby = HttpLobby.create("https://lobby.example", {
+  headers: { Authorization: `Bearer ${token}` },
+  // announceIntervalMs, discoveryIntervalMs, signalPollIntervalMs : rythme propre à ce lobby
+});
+
+// En mémoire : tests et démos dans une seule page
+const lobby = MemoryLobby.create();
+
+// Plusieurs lobbys vus comme un seul
+const lobby = MultiLobby.create([
+  HttpLobby.create("https://lobby-eu.example"),
+  HttpLobby.create("https://lobby-us.example"),
+]);
+
+// Un lobby maison : il suffit d'implémenter l'interface
+interface Lobby {
+  announce(entry: PresenceEntry): Promise<void>;
+  withdraw(nodeId: string): Promise<void>;
+  list(): Promise<PresenceEntry[]>;
+  signal(message: SignalMessage): Promise<void>;
+  drainSignals(nodeId: string): Promise<SignalMessage[]>;
+}
+```
+
+- **Renommage** : `BeaconProvider`, `HttpBeacon` et `MemoryBeacon` deviennent `Lobby`,
+  `HttpLobby` et `MemoryLobby`, le mot que toute la documentation emploie déjà. Les fabriques
+  `create` remplacent `new` ; les constructeurs restent accessibles au niveau 3.
+- **Les rythmes de lobby** (annonce, recherche de pairs, relève des signaux) passent des options
+  de `Plexus` à celles du lobby : ils dépendent du lobby, pas du nœud.
+- **`MultiLobby` est un `Lobby` comme les autres**, donc `connect` n'a pas à le connaître :
+  - `announce` et `withdraw` partent sur tous les lobbys ; l'appel n'échoue que si tous échouent ;
+  - `list` fusionne les présences, une par `nodeId`, la plus récente (`publishedAt`) ;
+  - `signal` part sur tous les lobbys, `drainSignals` relève sur tous ; un même signal reçu deux
+    fois est ignoré (même émetteur, même `sessionId`, même `kind`) ;
+  - un lobby injoignable est signalé dans `mesh.diagnostics.errors` sans bloquer les autres.
+- **Pourquoi plusieurs lobbys sont sans risque** : présences et signaux sont signés et vérifiés
+  par les nœuds. Un lobby malveillant parmi d'autres ne peut rien falsifier, seulement se taire,
+  et les autres prennent le relais. Plus de point unique de défaillance pour l'amorçage.
+
+## Pairs et utilisateurs : des objets observables
+
+Aujourd'hui `nodes` est un `Record<nodeId, NodeEntry>` réémis en entier au moindre changement,
+et on adresse un pair par une chaîne. Proposition : des **poignées** stables.
+
+Deux axes, nœud et utilisateur, chacun avec sa version distante et sa version locale : la
+version locale **étend** la distante, elle ne la remplace pas.
+
+|             | Distant | Local (cet appareil)      |
+| ----------- | ------- | ------------------------- |
+| Nœud        | `Peer`  | `Me`                      |
+| Utilisateur | `User`  | `MyUser` (`mesh.me.user`) |
+
+```ts
+mesh.peers: ReadonlyObservableValue<Peer[]>; // tous les nœuds joignables, directs ou relayés
+mesh.users: ReadonlyObservableValue<User[]>; // regroupés par utilisateur, moi compris
+mesh.me: Me;                                 // ce nœud
+
+/** Ce qu'ont en commun tous les nœuds, distants ou non. (`Node` est déjà un type du DOM.) */
+interface MeshNode {
+  readonly nodeId: string;
+  readonly user: User;
+}
+
+/** Un nœud distant : on peut lui écrire. */
+interface Peer extends MeshNode {
+  readonly state: ReadonlyObservableValue<"connecting" | "connected" | "routed" | "gone">;
+  readonly distance: ReadonlyObservableValue<number>;
+  readonly messages: ReadonlyObservable<Message>; // tout ce que ce pair m'envoie
+  send(type: string, body?: unknown, options?: SendOptions): Promise<void>;
+  request<T>(type: string, body?: unknown, options?: RequestOptions): Promise<T>;
+}
+
+/** Ce nœud. */
+interface Me extends MeshNode {
+  readonly user: MyUser;
+  readonly role: ReadonlyObservableValue<"gateway" | "satellite">; // cet onglet, voir « Plusieurs onglets »
+}
+
+/** Un utilisateur et ses appareils. */
+interface User {
+  readonly userId: string;
+  readonly profile: ReadonlyObservableValue<UserMetadata>;
+  readonly nodes: ReadonlyObservableValue<Peer[]>;   // ses appareils joignables : un nœud par navigateur
+  send(type: string, body?: unknown, options?: SendOptions): Promise<void>; // à tous ces nœuds
+}
+
+/** L'utilisateur local : ce que seul le détenteur de la clé utilisateur peut faire. */
+interface MyUser extends User {
+  readonly holdsKey: boolean; // faux sur un appareil invité
+  setProfile(metadata: UserMetadata): Promise<void>; // signe et propage
+  inviteDevice(options?: { ttlMs?: number }): Promise<DeviceInvite>; // voir « Clés et appareils »
+  exportBackup(passphrase: string): Promise<IdentityBackup>;
+}
+```
+
+Règles qui font la différence :
+
+- **Identité stable** : un même nœud garde le même objet `Peer` tant qu'il est connu. La liste
+  n'est réémise qu'à l'arrivée ou au départ d'un nœud ; un changement de distance ou de nom passe
+  par l'observable du pair concerné. Moins de rendus, clés React naturelles.
+- **Un pair parti** passe à `gone` puis sort de la liste ; un `send` sur lui échoue proprement
+  (`PlexusNoRouteError`), comme aujourd'hui.
+- L'application raisonne en **personnes** : `user.send` vise tous ses appareils, ce qui manque
+  aujourd'hui.
+- **Un seul chemin pour tous** : `x.user.profile` marche pour un pair comme pour soi, et un
+  composant qui affiche un nœud accepte indifféremment un `Peer` ou `Me` (`MeshNode`).
+- **Mes autres appareils** sont `mesh.me.user.nodes` (ce nœud n'y figure pas : on ne s'écrit pas
+  à soi-même), et `mesh.me.user.send(…)` leur écrit à tous : la synchronisation entre appareils
+  sans API dédiée.
+- **Les actions vont à leur propriétaire** : profil, invitation d'appareil et sauvegarde portent
+  sur la clé utilisateur, donc sur `MyUser` ; `Me` ne garde que ce qui est propre au nœud.
+- `mesh.me.user` est le même objet que l'entrée de `mesh.users` qui me représente.
+
+## Clés et appareils
+
+### Les clés ne s'envoient pas
+
+L'API n'a aucun appel pour échanger des clés, et c'est voulu :
+
+- **Les clés publiques circulent seules.** Celle d'un nœud est jointe à tout ce qu'il publie
+  (présence, signaux, annonces de route, enveloppes), toujours vérifiable par son empreinte, le
+  `nodeId`. C'est elle qui sert à chiffrer les messages qui lui sont adressés : la clé du
+  destinataire arrive avec sa route.
+- **Les clés privées ne quittent pas l'appareil.** `connect` les crée ou les recharge ; elles sont
+  non extractibles, sauf la clé utilisateur, gardée exportable pour la sauvegarde (voir plus bas).
+
+Le seul moment où une clé doit voyager, c'est l'ajout d'un appareil.
+
+### Ajouter un appareil : l'invitation (par défaut)
+
+La clé utilisateur ne quitte pas le navigateur où elle a été créée. Sur un téléphone,
+`connect` en créerait une autre : une autre personne. Pour qu'il rejoigne le même utilisateur,
+un appareil déjà connecté l'invite, **sans que la clé utilisateur ne voyage** :
+
+```ts
+// Sur l'ordinateur, déjà connecté
+const invite = await mesh.me.user.inviteDevice(); // { link, expiresAt } : lien ou QR code, usage unique
+showQrCode(invite.link);
+
+// Sur le téléphone
+const mesh = await Plexus.connect(lobby, { invite: link });
+// mesh.me.user.userId est celui de l'ordinateur, qui apparaît dans mesh.me.user.nodes
+```
+
+Sous le capot :
+
+1. Le lien porte le `nodeId` de l'appareil qui invite et un secret à usage unique, qui expire.
+2. Le nouvel appareil crée sa clé de nœud, rejoint le maillage avec une identité provisoire, et
+   envoie à l'invitant une demande chiffrée qui prouve la connaissance du secret, liée à son
+   propre `nodeId`.
+3. L'invitant signe un certificat pour **ce** `nodeId` avec la clé utilisateur et renvoie
+   certificat et profil. Le nouvel appareil les adopte et les garde : il est désormais un nœud de
+   l'utilisateur, avec sa propre clé de nœud.
+4. Option `confirm` : les deux écrans affichent un code court dérivé des deux `nodeId`, à comparer
+   avant d'accepter, pour un lien qui aurait pu être intercepté.
+
+Un appareil invité n'a pas la clé utilisateur, mais son `mesh.me.user` reste un `MyUser` :
+`setProfile` et `inviteDevice` y passent par un appareil qui détient la clé (requête chiffrée à
+un des nœuds de l'utilisateur), ou échouent si aucun n'est joignable. `exportBackup` y échoue :
+il n'y a rien à sauvegarder. `mesh.me.user.holdsKey` dit si cet appareil détient la clé.
+
+### Secours : la sauvegarde chiffrée
+
+Perdre tous ses appareils, ou vider les données du site, c'est perdre la clé utilisateur, donc
+l'utilisateur. La sauvegarde chiffrée par phrase de passe existe déjà ; elle devient une méthode :
+
+```ts
+const backup = await mesh.me.user.exportBackup(passphrase); // JSON, à télécharger ou copier
+await Plexus.connect(lobby, { restore: { backup, passphrase } });
+```
+
+Ici la clé utilisateur voyage, chiffrée. C'est le recours, pas le chemin normal.
+
+### Persistance dans le navigateur
+
+- Les clés sont dans IndexedDB, et `connect` demande la persistance (`navigator.storage.persist()`) :
+  le navigateur ne les évincera pas pour faire de la place. Firefox affiche alors une demande à
+  l'utilisateur ; Chrome et Edge décident seuls.
+- Rien ne survit à un vidage explicite des données du site, quel que soit le navigateur : c'est
+  le cas d'usage de la sauvegarde. L'Origin Private File System ne protège pas davantage, il est
+  vidé avec le reste.
+- Exporter la sauvegarde : un téléchargement classique et un champ de fichier pour la relire,
+  partout. Enregistrer dans un fichier choisi par l'utilisateur (File System Access API) ne marche
+  que sous Chrome et Edge ; Firefox et Safari ne l'implémentent pas. Plexus fournit l'objet
+  `IdentityBackup`, l'application choisit comment le stocker.
+
+## Plusieurs onglets : un gateway par navigateur
+
+Un navigateur est **un seul nœud**, quel que soit le nombre d'onglets ouverts : une clé de nœud,
+un `nodeId`, un jeu de connexions WebRTC. Les onglets élisent l'un d'eux, le plus ancien, qui
+porte le nœud (le **gateway**) ; les autres (**satellites**) passent par lui via un
+`BroadcastChannel`. C'est la brique prévue dans `gateway/GatewayManager.ts`.
+
+- **Même API dans tous les onglets.** `connect` renvoie un `mesh` identique, que l'onglet soit
+  gateway ou satellite : mêmes `peers`, `users`, `messages`, mêmes `send` et `request`. Le gateway
+  diffuse son état aux satellites (instantané puis changements) ; un satellite qui envoie confie
+  le message au gateway, qui le chiffre et le signe. `mesh.me.role` n'est là que pour qui veut le
+  savoir.
+- **Livraison entre onglets** :
+  - un message reçu (`messages`, canaux) est livré à **tous** les onglets ;
+  - une réponse va au **seul onglet** qui a fait la requête ;
+  - une requête reçue est traitée par **un seul onglet** : le plus ancien qui a un `handle` pour
+    ce type, pour qu'elle n'obtienne qu'une réponse. Sans handler dans aucun onglet, elle échoue
+    aussitôt côté appelant.
+- **Passation.** Quand le gateway se ferme (ou passe en arrière-plan, passation préventive), un
+  satellite est élu et rouvre le nœud avec la même clé : même `nodeId`, les pairs voient le même
+  nœud revenir et remplacent l'ancien lien, comme pour un onglet rechargé aujourd'hui. Les
+  requêtes en vol à ce moment-là peuvent échouer par délai dépassé ; les messages en attente de
+  route sont transmis avec l'instantané.
+- **Le piège des clés partagées disparaît.** Deux onglets ne font jamais tourner deux nœuds avec
+  la même clé : l'élection l'empêche. Avec `tabs: "independent"` (un nœud par onglet, gateway
+  désactivé), `connect` donne à chaque onglet sa propre clé de nœud. Le piège ne revient que si
+  l'application fournit elle-même la même clé de nœud à plusieurs onglets dans ce mode.
+- **En attendant le gateway**, `connect` garde le comportement de la démo : une clé de nœud par
+  onglet, stable au rechargement (`sessionStorage`). Le passage au gateway changera le `nodeId`
+  des onglets, pas le `userId`.
+
+## Communications : directes, et des canaux typés en option
+
+L'usage direct suffit pour tout ; rien n'oblige à déclarer quoi que ce soit avant d'échanger.
+
+```ts
+mesh.messages: ReadonlyObservable<Message>;  // tous les messages reçus, quel que soit leur type
+mesh.broadcast(type, body?, options?): Promise<number>;
+mesh.handle(type, (request) => réponse | Promise<réponse>): Unsubscribe; // une exception fait échouer
+peer.send(type, body?, options?);  peer.request(type, body?, options?); // voir plus haut
+user.send(type, body?, options?);
+
+interface Message {
+  from: Peer;
+  type: string;
+  body: unknown;
+  route: MessageRoute; // chemin vérifié, nœuds à éviter traversés
+}
+```
+
+- `handle` remplace `onRequest` + `reply` / `fail` : un handler par type, pas de `if` sur le
+  type, pas de requête oubliée sans réponse. Une requête sans handler échoue côté appelant avec
+  une erreur explicite, au lieu d'attendre son délai.
+
+### Les canaux : une vue typée sur un seul type
+
+Un canal ne fait rien que l'usage direct ne permette : c'est une commodité quand un type de
+message revient partout dans l'application. Il apporte la validation du corps reçu par un
+schéma, le type de `body` dans l'éditeur, et le nom écrit une seule fois. Sur le réseau, rien
+ne change : `stamps.type` vaut le nom du canal.
+
+```ts
+const Chat = z.object({ text: z.string().check(z.maxLength(2_000)) });
+const chat = mesh.channel("chat", Chat); // schéma facultatif : le corps reçu est validé et typé
+
+chat.messages.subscribe(({ from, body, route }) => …); // from: Peer ; route: chemin vérifié
+await chat.send(peer, { text: "Salut" });               // Peer, User ou nodeId
+await chat.broadcast({ text: "À tous" });
+
+// Requête / réponse : la valeur retournée répond, une exception fait échouer
+const lookup = mesh.channel("lookup", LookupQuery);
+lookup.handle(async ({ body, from }) => findItem(body.id));
+const item = await lookup.request(peer, { id: 42 });
+```
+
+- Un corps qui ne passe pas le schéma est écarté et signalé dans les diagnostics : l'application
+  ne lit jamais de donnée mal formée d'un pair.
+- `chat.messages` est `mesh.messages` filtré sur `"chat"`, avec `body` validé et typé.
+- Les options d'envoi (`avoid`, `timeout`, `maxHops`) s'appliquent par envoi, ou par canal comme
+  valeurs par défaut.
+
+## Diagnostics : hors du chemin principal
+
+Les flux qui servent au diagnostic quittent le premier niveau :
+
+```ts
+mesh.diagnostics.errors; // ex-onError
+mesh.diagnostics.dropped; // ex-onMessageDropped
+mesh.diagnostics.routeViolations; // ex-onRouteViolation
+mesh.diagnostics.capacity; // ex-capacity
+```
+
+`mesh` n'expose plus que ce dont une application a besoin : `peers`, `users`, `me`, `messages`,
+`broadcast`, `handle`, `channel` (facultatif), `close`.
+
+## Niveau 2 : régler
+
+Toutes les options sont facultatives ; chacune remplace une décision du niveau 1.
+
+```ts
+await Plexus.connect(lobby, {
+  profile: { name: "Kaito" },
+  identity: { user: userIdentity, node: nodeIdentity }, // ou { store: "memory" }, ou une phrase de passe
+  accept: (candidate) => team.has(candidate.userId),     // ex-acceptPeer
+  avoid: ["…"],                                          // nœuds à éviter par défaut
+  transport: { iceServers: […] },                        // ou un PeerTransport
+  limits: { maxDirect: 8, maxHops: 16 },
+  tabs: "gateway",                                       // ou "independent" : un nœud par onglet
+  timing: { requestTimeoutMs: 10_000, pendingTtlMs: 30_000 /* … */ }, // rythmes de lobby : voir HttpLobby
+});
+```
+
+Les délais d'aujourd'hui restent tous réglables : les trois qui concernent le lobby passent dans
+ses options, les six autres sont regroupés sous `timing`, hors de la complétion de l'éditeur.
+
+## Dépendances
+
+`@efficimo/observable` passe de dépendance « peer » à dépendance normale : l'API publique n'en
+montre que nos interfaces (`subscribe`, `getValue`), l'application n'a pas à l'installer.
+
+## Ce qui change pour les consommateurs
+
+- Constellation : `useNodes` / `useUsers` deviennent `usePeers` / `useUsers` sur les poignées ;
+  `NodeCard` reçoit un `Peer` et s'abonne à ses propres observables.
+- Démo : `config.ts` (clé d'onglet, stores) disparaît au profit de `connect`.
+- Lobbys : `new HttpBeacon({ url })` devient `HttpLobby.create(url)`, `new MemoryBeacon()`
+  devient `MemoryLobby.create()` ; un lobby maison implémente `Lobby` au lieu de `BeaconProvider`.
+- README : l'exemple de base passe de ~40 lignes à ~6 ; la section actuelle devient « Advanced ».
+- `nodes`, `onMessageReceived`, `onRequest` : retirés, ou gardés un temps comme dépréciés.
+
+## Découpage proposé
+
+1. Lobbys : renommage en `Lobby` / `HttpLobby` / `MemoryLobby`, fabriques `create`, rythmes de
+   lobby dans ses options, `MultiLobby`.
+2. `Plexus.connect` et les décisions par défaut (identités, `join`), `close`. Démo simplifiée.
+3. Poignées `Peer` / `Me` / `User` / `MyUser` stables, `setProfile`. Constellation adaptée.
+4. Communications directes (`messages`, `broadcast`, `handle`), puis canaux typés avec
+   validation par schéma.
+5. `diagnostics`, options regroupées, `@efficimo/observable` en dépendance, README réécrit.
+6. Appareils : `inviteDevice` / `connect({ invite })`, `exportBackup` / `connect({ restore })`,
+   `setProfile` relayé par un appareil qui détient la clé utilisateur.
+7. Gateway par navigateur : élection, état et messages relayés aux satellites, passation, clé
+   de nœud par navigateur. Jusque-là, les étapes 2 à 6 tournent avec une clé de nœud par onglet.
+
+Les étapes 1 à 5 ont été livrées ensemble ; les suivantes seront des PR autonomes, testées sur
+le maillage en mémoire.
+
+## Écarts avec l'implémentation
+
+- **`Mesh` est une classe distincte** de `Plexus` (question « Nom » tranchée) : `Plexus.connect`
+  retourne un `Mesh`, qui enveloppe un `Plexus` accessible par `mesh.plexus`. `new Mesh(plexus,
+  { userIdentity })` donne les poignées à qui construit son nœud à la main. Les flux bas niveau
+  (`nodes`, `onMessageReceived`, `onRequest`…) restent sur `Plexus`, non dépréciés.
+- **Pas de `Symbol.asyncDispose`** : la cible `ES2022` ne le déclare pas. `close()` seulement.
+- **Pas de `mesh.me.role`** : il n'a de sens qu'avec le gateway (étape 7).
+- **`exportBackup` et `connect({ restore })` sont déjà là** (prévus à l'étape 6) : la démo en
+  avait besoin pour garder sa sauvegarde. `inviteDevice` et `setProfile` relayé restent à l'étape
+  6 ; sans la clé utilisateur, `setProfile` et `exportBackup` rejettent (`PlexusStateError`), et
+  `me.user.holdsKey` permet de le savoir avant.
+- **`user.request` n'existe pas** (question ouverte) ; `user.send` écrit à tous ses nœuds
+  joignables. `peers` inclut mes autres nœuds, reconnaissables par `peer.user === mesh.me.user`.
+- **Requête sans handler** : rejet immédiat chez l'appelant, `PlexusRemoteError` de charge
+  `{ error: "NO_HANDLER", type }`. Un seul handler par type (`handle` lève sinon).
+- **`mesh.storage`** indique où sont les clés (`indexeddb`, `encrypted`, `memory`, ou `provided`
+  quand l'application les fournit) : la démo l'affiche.
+- **Constellation** prend un `Mesh` : `usePeers`, `useUsers`, `useCapacity` ; `useNodes` disparaît.
+  Le relais (`via`) d'un nœud joint indirectement est lu sur `mesh.plexus.nodes`.
+
+## Questions ouvertes
+
+- **`user.send` et `user.request`** : `send` vers tous les nœuds paraît évident ; pour une requête,
+  le nœud le plus proche, le plus récemment actif, ou le premier qui répond ?
+- **Onglets et requêtes** : faut-il laisser l'application choisir l'onglet qui traite une requête
+  (par exemple l'onglet visible), plutôt que le plus ancien ?
+- **Appareil perdu** : sans révocation (limite déjà notée dans le modèle de menaces), un appareil
+  volé reste certifié. Faut-il des certificats à durée limitée, renouvelés automatiquement par un
+  appareil qui détient la clé utilisateur ?
+- **Clé utilisateur exportable par défaut** : nécessaire à la sauvegarde, mais un script de
+  l'origine peut alors en lire une copie. Alternative : non exportable, et l'invitation comme seul
+  moyen d'ajouter un appareil (perdre tous ses appareils = perdre l'utilisateur).
+- **Historique** : un canal garde-t-il les N derniers messages (utile à une UI de chat), ou est-ce
+  à l'application ?

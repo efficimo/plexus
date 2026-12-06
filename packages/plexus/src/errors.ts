@@ -32,12 +32,12 @@ export class PlexusNoRouteError extends Error {
 }
 
 /** Le lobby a répondu par une erreur HTTP. */
-export class PlexusBeaconError extends Error {
+export class PlexusLobbyError extends Error {
   readonly status: number;
 
   constructor(method: string, path: string, status: number) {
-    super(`Beacon ${method} ${path} failed with HTTP ${status}`);
-    this.name = "PlexusBeaconError";
+    super(`Lobby ${method} ${path} failed with HTTP ${status}`);
+    this.name = "PlexusLobbyError";
     this.status = status;
   }
 }

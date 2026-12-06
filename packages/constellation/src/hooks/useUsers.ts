@@ -1,7 +1,7 @@
-import type { Plexus, UserEntry } from "@efficimo/plexus";
+import type { Mesh, User } from "@efficimo/plexus";
 import { useObservableValue } from "./useObservableValue.js";
 
-/** Utilisateurs connus du maillage, avec leurs nœuds et leurs métadonnées signées. */
-export function useUsers(plexus: Plexus): Record<string, UserEntry> {
-  return useObservableValue(plexus.users);
+/** Utilisateurs connus du maillage, le mien d'abord. */
+export function useUsers(mesh: Mesh): User[] {
+  return useObservableValue(mesh.users);
 }

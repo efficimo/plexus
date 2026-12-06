@@ -1,35 +1,7 @@
-import type { BeaconProvider, DetectedIdentityStore } from "@efficimo/plexus";
-import { detectIdentityStore, HttpBeacon } from "@efficimo/plexus";
+import { HttpLobby, type Lobby } from "@efficimo/plexus";
 
-export function createLocalBeacon(): BeaconProvider {
-  return new HttpBeacon({
-    url: import.meta.env.VITE_LOBBY_URL ?? "http://localhost:3000",
-  });
-}
-
-/**
- * Clé propre à l'onglet (sessionStorage, survit au rechargement) : tant que l'élection d'un gateway
- * par navigateur n'existe pas, chaque onglet est un nœud distinct avec sa propre identité.
- */
-function tabKey(): string {
-  const existing = sessionStorage.getItem("plexus:tab");
-  if (existing) return existing;
-  const created = crypto.randomUUID().slice(0, 8);
-  sessionStorage.setItem("plexus:tab", created);
-  return created;
-}
-
-/** Identité du nœud : propre à l'onglet (IndexedDB, chiffré, ou mémoire). */
-export function detectTabIdentityStore(passphrase?: string): Promise<DetectedIdentityStore> {
-  return detectIdentityStore({ dbName: `plexus-demo-${tabKey()}`, passphrase });
-}
-
-/**
- * Identité de l'utilisateur : partagée par tous les onglets du navigateur. Deux onglets sont deux
- * nœuds du même utilisateur. C'est elle qu'on sauvegarde pour changer d'appareil.
- */
-export function detectUserIdentityStore(passphrase?: string): Promise<DetectedIdentityStore> {
-  return detectIdentityStore({ dbName: "plexus-demo-user", passphrase });
+export function createLocalLobby(): Lobby {
+  return HttpLobby.create(import.meta.env.VITE_LOBBY_URL ?? "http://localhost:3000");
 }
 
 /** `?maxDirect=2` (par exemple) limite les liens directs, pour voir des nœuds joints par relais. */
@@ -38,9 +10,9 @@ export function maxDirectFromUrl(): number | undefined {
   return Number.isInteger(value) && value > 0 ? value : undefined;
 }
 
-/** Nom affiché, mémorisé pour le navigateur (il est aussi publié dans le profil signé). */
-export function nameFor(userId: string): string {
-  return localStorage.getItem("plexus:name") ?? `Architecte-${userId.slice(0, 4)}`;
+/** Nom mémorisé pour le navigateur (il est aussi publié dans le profil signé). */
+export function storedName(): string | undefined {
+  return localStorage.getItem("plexus:name") ?? undefined;
 }
 
 export function rememberName(name: string): void {

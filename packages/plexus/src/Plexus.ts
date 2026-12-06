@@ -1,6 +1,7 @@
 import { Observable, ObservableValue } from "@efficimo/observable";
 import * as z from "zod/mini";
-import type { BeaconProvider, PresenceEntry, SignalMessage } from "./beacon/BeaconProvider.js";
+import { type ConnectOptions, connect } from "./api/connect.js";
+import type { Mesh } from "./api/Mesh.js";
 import {
   PlexusIdentityError,
   PlexusNoRouteError,
@@ -17,6 +18,12 @@ import {
   type UserSummary,
   UserVerifier,
 } from "./identity/user.js";
+import {
+  DEFAULT_LOBBY_INTERVALS,
+  type Lobby,
+  type PresenceEntry,
+  type SignalMessage,
+} from "./lobby/Lobby.js";
 import {
   attestHop,
   checkAvoid,
@@ -129,6 +136,15 @@ interface Peer {
  * de bout en bout pour leur destinataire. Le gateway entre onglets viendra ensuite.
  */
 export class Plexus {
+  /**
+   * Rejoint le maillage en quelques lignes : clés utilisateur et de nœud rechargées ou créées,
+   * stockage choisi, profil signé, entrée dans le maillage. Chaque décision se remplace par une
+   * option. Retourne un `Mesh`, la façade de l'application.
+   */
+  static connect(lobby: Lobby, options?: ConnectOptions): Promise<Mesh> {
+    return connect(lobby, options);
+  }
+
   readonly identity: PlexusIdentity;
   /** Renouvelé à chaque instance : distingue un nœud redémarré sous le même `nodeId`. */
   readonly instanceId = crypto.randomUUID();
@@ -183,7 +199,7 @@ export class Plexus {
   /** Erreur interne non fatale (lobby injoignable, message rejeté…). */
   readonly onError: ReadonlyObservable<{ context: string; error: unknown }>;
 
-  private readonly beacon: BeaconProvider;
+  private readonly lobby: Lobby;
   private readonly transport: PeerTransport;
   private readonly config: ResolvedConfig;
   private readonly scheduler: Scheduler;
@@ -256,13 +272,12 @@ export class Plexus {
       throw new TypeError("user.certificate must certify this node (createPlexusUser)");
     }
     this.currentUser = config.user;
-    this.beacon = config.beacon;
+    this.lobby = config.lobby;
     this.transport = config.transport ?? new WebRtcTransport({ iceServers: config.iceServers });
     this.config = {
       maxDirect: config.maxDirect ?? 8,
-      announceIntervalMs: config.announceIntervalMs ?? 20_000,
-      discoveryIntervalMs: config.discoveryIntervalMs ?? 3_000,
-      signalPollIntervalMs: config.signalPollIntervalMs ?? 1_000,
+      ...DEFAULT_LOBBY_INTERVALS,
+      ...definedOnly(config.lobby.intervals ?? {}),
       connectTimeoutMs: config.connectTimeoutMs ?? 20_000,
       retryDelayMs: config.retryDelayMs ?? 30_000,
       requestTimeoutMs: config.requestTimeoutMs ?? 10_000,
@@ -290,6 +305,8 @@ export class Plexus {
     this.onMessageDropped = this.messageDropped$;
     this.onRouteViolation = this.routeViolation$;
     this.onError = this.error$;
+
+    config.lobby.errors?.subscribe((error) => this.error$.next({ context: "lobby", error }));
 
     this.scheduler = new Scheduler((task, error) => this.error$.next({ context: task, error }))
       .every("announce", this.config.announceIntervalMs, () => this.announce())
@@ -366,7 +383,7 @@ export class Plexus {
     this.router.clear();
     this.publishState();
     try {
-      await this.beacon.withdraw(this.nodeId);
+      await this.lobby.withdraw(this.nodeId);
     } catch (error) {
       this.error$.next({ context: "withdraw", error });
     }
@@ -463,7 +480,7 @@ export class Plexus {
       freeSlots: this.freeSlots(),
       publishedAt: Date.now(),
     };
-    await this.beacon.announce({
+    await this.lobby.announce({
       ...entry,
       publicKey: this.identity.publicKey,
       signature: await this.identity.sign(presenceBytes(entry)),
@@ -484,7 +501,7 @@ export class Plexus {
   /** Propose une connexion aux pairs du lobby. Seul le plus petit `nodeId` d'une paire initie. */
   private async discover(): Promise<void> {
     if (!this.joined) return;
-    const entries: unknown[] = await this.beacon.list();
+    const entries: unknown[] = await this.lobby.list();
     const now = Date.now();
     for (const raw of entries) {
       // Le lobby n'est pas de confiance : une entrée mal formée est ignorée.
@@ -529,7 +546,7 @@ export class Plexus {
         return;
       }
       pending.offer = offer;
-      await this.beacon.signal(await this.signalTo(remoteId, sessionId, "offer", offer.sdp));
+      await this.lobby.signal(await this.signalTo(remoteId, sessionId, "offer", offer.sdp));
     } catch (error) {
       this.failConnection(remoteId, sessionId, error);
     }
@@ -537,7 +554,7 @@ export class Plexus {
 
   private async pollSignals(): Promise<void> {
     if (!this.joined) return;
-    const messages: unknown[] = await this.beacon.drainSignals(this.nodeId);
+    const messages: unknown[] = await this.lobby.drainSignals(this.nodeId);
     for (const raw of messages) {
       const parsed = SignalMessageSchema.safeParse(raw);
       if (!parsed.success) {
@@ -570,14 +587,14 @@ export class Plexus {
     if (!message.sdp) return;
     const candidate = candidateOf(from, message.publicKey, message.fromUser);
     if (!(await this.accepts(candidate))) {
-      await this.beacon.signal(await this.signalTo(from, sessionId, "reject"));
+      await this.lobby.signal(await this.signalTo(from, sessionId, "reject"));
       return;
     }
     // Un pair qui revient (onglet rechargé, même nodeId) remplace l'ancien lien, peut-être mort.
     this.peers.get(from)?.link.close();
     if (this.connecting.has(from)) this.abortConnection(from, "superseded");
     if (this.freeSlots() === 0) {
-      await this.beacon.signal(await this.signalTo(from, sessionId, "reject"));
+      await this.lobby.signal(await this.signalTo(from, sessionId, "reject"));
       return;
     }
     this.startConnecting(from, {
@@ -595,7 +612,7 @@ export class Plexus {
         return;
       }
       pending.answer = answer;
-      await this.beacon.signal(await this.signalTo(from, sessionId, "answer", answer.sdp));
+      await this.lobby.signal(await this.signalTo(from, sessionId, "answer", answer.sdp));
       this.openLink(from, sessionId, await answer.link);
     } catch (error) {
       this.failConnection(from, sessionId, error);
@@ -1276,6 +1293,13 @@ export class Plexus {
 
 type UnsignedPresence = Omit<PresenceEntry, "publicKey" | "signature">;
 type UnsignedSignal = Omit<SignalMessage, "publicKey" | "signature">;
+
+/** Retire les clés à `undefined`, pour qu'elles ne masquent pas les valeurs par défaut. */
+function definedOnly<T extends object>(value: T): Partial<T> {
+  return Object.fromEntries(
+    Object.entries(value).filter(([, entry]) => entry !== undefined),
+  ) as Partial<T>;
+}
 
 function presenceBytes(entry: UnsignedPresence): Uint8Array<ArrayBuffer> {
   return canonicalBytes([
