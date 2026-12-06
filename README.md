@@ -76,9 +76,10 @@ npm run dev -w demo
 
 Open the URL in **multiple tabs or browsers on the same machine** and click "Rejoindre la constellation" in each. The nodes will discover each other via the local lobby and connect peer-to-peer via WebRTC.
 
-Tabs of the same browser share one user key: each tab is a node of the same user, and renaming
-publishes a new signed profile to the mesh. Add `?maxDirect=2` to the URL to cap direct links: with four tabs, the nodes form a ring and each
-one reaches the opposite node through a relay (`relayé`, `via …`).
+Tabs of the same browser share one node: one tab holds it, the others go through that tab.
+Use several browsers (or private windows, or `?ns=<name>` for another namespace) to get several
+nodes. Add `?maxDirect=2` to the URL to cap direct links: with four nodes, they form a ring and
+each one reaches the opposite node through a relay (`relayé`, `via …`).
 
 > The local lobby has no TLS and no credentials: it is meant for local development only.
 
@@ -97,7 +98,8 @@ one reaches the opposite node through a relay (`relayé`, `via …`).
 | Messages signed by their sender, replay protection, `accept` access control                | ✅         |
 | Relays sign their passage; signed list of nodes to avoid, checked on arrival               | ✅         |
 | Signed end-to-end acknowledgements, neighbour reputation (black-hole defence)              | ⏳ planned |
-| One gateway per browser (tab election)                                                     | ⏳ planned |
+| One node per browser, shared by its tabs (Web Locks election)                              | ✅         |
+| Gateway handover when the tab holding the node closes                                      | ⏳ planned |
 | Cryptographic identity (`nodeId` = public key fingerprint), signed presence and signalling | ✅         |
 | Users: `userId` = user key fingerprint, certified nodes, signed public profile             | ✅         |
 | End-to-end encryption of addressed messages, even through relays                           | ✅         |
@@ -116,8 +118,8 @@ npm install @efficimo/constellation react
 ```typescript
 import { HttpLobby, Plexus } from "@efficimo/plexus";
 
-// Keys are created on first run and kept in IndexedDB: one user key per browser,
-// one node key per tab. The profile is public and signed by the user key.
+// Keys are created on first run and kept in IndexedDB: one user key and one node per browser,
+// shared by its tabs. The profile is public and signed by the user key.
 const mesh = await Plexus.connect(HttpLobby.create("https://lobby.example"), {
   profile: { name: "Kaito" },
 });
@@ -199,7 +201,7 @@ const mesh = await Plexus.connect(
   {
     profile: { name: "Kaito" },
     identity: {
-      namespace: "my-app", // IndexedDB names: my-app-user, my-app-node-<tab>
+      namespace: "my-app", // IndexedDB names: my-app-user, my-app-node
       passphrase, // encrypted fallback when IndexedDB cannot hold keys
       // store: "memory", user, node: keys already loaded by the application
     },
@@ -208,6 +210,7 @@ const mesh = await Plexus.connect(
     avoid: [suspiciousNodeId], // default for every send
     transport: { iceServers }, // or a PeerTransport
     limits: { maxDirect: 8, maxHops: 16 },
+    tabs: "gateway", // or "independent": one node per tab
     timing: { requestTimeoutMs: 10_000 },
   },
 );
@@ -277,9 +280,9 @@ device) has its own key pair and a **certificate** signed by the user key: "this
 The user key also signs a **profile**: free JSON metadata (`name`, avatar, role…, up to 2 KB).
 Anyone can read a profile; nobody can forge one, nor claim someone else's `userId`.
 
-`Plexus.connect` handles both keys: the user key is shared by every tab of the browser (two tabs
-are two nodes of the same user, grouped in `mesh.users`), the node key is specific to the tab and
-survives a reload. `mesh.me.user.nodes` lists my other nodes.
+`Plexus.connect` handles both keys: one user key and one node per browser, shared by its tabs
+(see [Tabs](#tabs-one-node-per-browser)). My other devices are other nodes of the same user,
+grouped in `mesh.users`: `mesh.me.user.nodes` lists them.
 
 The user key is the one to back up; a node key can be re-created, then certified again. A
 certificate cannot be revoked yet: a lost device stays certified until the user key is replaced.
@@ -344,6 +347,35 @@ const backup = await mesh.me.user.exportBackup("passphrase"); // JSON: PBKDF2 + 
 // ... download it, then on the other device:
 const mesh = await Plexus.connect(lobby, { restore: { backup, passphrase: "passphrase" } });
 ```
+
+### Tabs: one node per browser
+
+A browser is a single node, whatever the number of open tabs: one node key, one `nodeId`, one set
+of WebRTC links. The first tab takes a Web Lock and holds the node (`mesh.me.role` is
+`"gateway"`); the others (`"satellite"`) go through it over a `BroadcastChannel`. Every tab gets
+the same API: `peers`, `users`, `messages`, `send`, `request`, `handle`…
+
+- A message received by the node reaches every tab; each one delivers it to its own subscribers.
+- A response goes back to the tab that sent the request.
+- A request goes to the oldest tab that `handle`s its type; with none, the caller gets
+  `NO_HANDLER` at once.
+
+Tabs are not addressable from the mesh: channel names do that. A well-known name (`chat`) is a
+channel of the whole node; a unique name, opened by one tab and passed to the peer in a first
+request, reaches that tab only — and fails with `NO_HANDLER` once it is closed:
+
+```typescript
+const session = mesh.channel(`edit:${crypto.randomUUID()}`, EditSchema);
+session.handle(({ body, from }) => applyEdit(from, body), { exclusive: true });
+```
+
+`exclusive: true` makes `handle` throw when another tab of the browser already handles the type.
+A request in flight to a tab that closes fails with `{ error: "TAB_CLOSED" }`. `mesh.plexus`
+exists only in the tab that holds the node; `mesh.port` works everywhere.
+
+`tabs: "independent"` gives each tab its own node instead (the default without Web Locks or
+`BroadcastChannel`, or when the application passes `identity.node` or `store: "memory"`). When
+the tab holding the node closes, the others lose it until they reconnect: handover is planned.
 
 ### Custom lobby
 
@@ -458,6 +490,8 @@ const connect = async (name: string) => {
 const a = await connect("a");
 const b = await connect("b");
 ```
+
+Several tabs of one browser: pass the same `MemoryTabs` as `tabs` to each `connect`.
 
 In Node, real WebRTC works with the `node-datachannel` polyfill:
 `new WebRtcTransport({ RTCPeerConnection })` with `RTCPeerConnection` from `node-datachannel/polyfill`.

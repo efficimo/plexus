@@ -9,6 +9,9 @@ import { MemoryIdentityStore } from "../identity/stores/MemoryIdentityStore.js";
 import { createPlexusUser, type PlexusUser, type UserMetadata } from "../identity/user.js";
 import type { Lobby } from "../lobby/Lobby.js";
 import { Plexus } from "../Plexus.js";
+import { browserTabs, type TabEnvironment } from "../tabs/environment.js";
+import { GatewayHost } from "../tabs/GatewayHost.js";
+import { SatellitePort } from "../tabs/SatellitePort.js";
 import type { PeerTransport } from "../transport/PeerTransport.js";
 import type { PlexusConfig } from "../types.js";
 import { DeviceDelegationSchema, PlexusUserSchema } from "../wire.js";
@@ -57,6 +60,14 @@ export interface ConnectOptions {
   /** Un `PeerTransport`, ou les serveurs ICE du transport WebRTC par défaut. */
   transport?: PeerTransport | { iceServers?: RTCIceServer[] };
   limits?: { maxDirect?: number; maxHops?: number };
+  /**
+   * `"gateway"` : les onglets du navigateur partagent un nœud, porté par l'un d'eux (Web Locks et
+   * `BroadcastChannel` requis). `"independent"` : un nœud par onglet. Un `TabEnvironment`
+   * (`MemoryTabs` en test) : `"gateway"` sur cet environnement. Défaut : `"gateway"` si le
+   * navigateur le permet et que `connect` garde lui-même la clé de nœud (ni `identity.node`, ni
+   * `store: "memory"`), `"independent"` sinon.
+   */
+  tabs?: "gateway" | "independent" | TabEnvironment;
   timing?: Pick<
     PlexusConfig,
     | "connectTimeoutMs"
@@ -133,8 +144,104 @@ function readJson(storage: KeyValueStorage, key: string): unknown {
   }
 }
 
+function tabEnvironment(options: ConnectOptions): TabEnvironment | undefined {
+  const { tabs, identity = {} } = options;
+  if (tabs === "independent") return undefined;
+  if (typeof tabs === "object") return tabs;
+  const browser = browserTabs();
+  if (tabs === "gateway") {
+    if (!browser)
+      throw new PlexusStateError('tabs: "gateway" needs Web Locks and BroadcastChannel');
+    return browser;
+  }
+  return identity.node || identity.store === "memory" ? undefined : browser;
+}
+
+/** Prend le verrou s'il est libre : retourne de quoi le rendre, ou `undefined` s'il est pris. */
+function tryLock(environment: TabEnvironment, name: string): Promise<(() => void) | undefined> {
+  return new Promise((resolve, reject) => {
+    let release!: () => void;
+    const held = new Promise<void>((done) => {
+      release = done;
+    });
+    environment
+      .lock(name, { ifAvailable: true }, (granted) => {
+        if (!granted) {
+          resolve(undefined);
+          return;
+        }
+        resolve(release);
+        return held;
+      })
+      .catch(reject);
+  });
+}
+
 /** Voir `Plexus.connect`. */
 export async function connect(lobby: Lobby, options: ConnectOptions = {}): Promise<Mesh> {
+  const namespace = options.identity?.namespace ?? "plexus";
+  const environment = tabEnvironment(options);
+  if (!environment) return connectNode(lobby, options);
+  const tab = { namespace, tabId: crypto.randomUUID(), startedAt: Date.now() };
+  const release = await tryLock(environment, `${namespace}-gateway`);
+  if (!release) return connectSatellite(environment, tab, options);
+  try {
+    return await connectNode(lobby, options, { environment, release, ...tab });
+  } catch (error) {
+    release();
+    throw error;
+  }
+}
+
+/** Onglet satellite : passe par le nœud que porte un autre onglet du navigateur. */
+async function connectSatellite(
+  environment: TabEnvironment,
+  tab: { namespace: string; tabId: string; startedAt: number },
+  options: ConnectOptions,
+): Promise<Mesh> {
+  if (options.invite || options.restore) {
+    throw new PlexusStateError(
+      `Another tab already runs this browser's node (namespace "${tab.namespace}"): close it first`,
+    );
+  }
+  const identityOptions = options.identity ?? {};
+  const port = await SatellitePort.connect(environment, {
+    ...tab,
+    timeoutMs: (options.timing?.enrollTimeoutMs ?? 30_000) + 15_000,
+  });
+  try {
+    // Jamais créée ici : c'est le gateway qui crée la clé utilisateur, s'il y en a une.
+    let userIdentity = identityOptions.user;
+    const storage = { ...port.storage } as StorageModes;
+    if (userIdentity) storage.user = "provided";
+    else if (identityOptions.store !== "memory" && storage.user !== "invited") {
+      const users = await storeFor(`${tab.namespace}-user`, identityOptions);
+      userIdentity = (await users.store.load()) ?? undefined;
+    }
+    if (userIdentity && userIdentity.nodeId !== port.userId) {
+      throw new PlexusStateError("This tab's user key is not the user of this browser's node");
+    }
+    return new Mesh(port, { userIdentity, avoid: options.avoid, storage, tabs: port.link });
+  } catch (error) {
+    await port.leave();
+    throw error;
+  }
+}
+
+interface GatewayTab {
+  environment: TabEnvironment;
+  release(): void;
+  namespace: string;
+  tabId: string;
+  startedAt: number;
+}
+
+/** Ce nœud : celui de l'onglet, ou celui du navigateur que cet onglet porte (`gateway`). */
+async function connectNode(
+  lobby: Lobby,
+  options: ConnectOptions,
+  gateway?: GatewayTab,
+): Promise<Mesh> {
   const identityOptions = options.identity ?? {};
   const namespace = identityOptions.namespace ?? "plexus";
   const storage: StorageModes = { user: "provided", node: "provided" };
@@ -144,7 +251,9 @@ export async function connect(lobby: Lobby, options: ConnectOptions = {}): Promi
 
   let identity = identityOptions.node;
   if (!identity) {
-    const nodes = await storeFor(`${namespace}-node-${tabKey()}`, identityOptions);
+    // Gateway : une clé pour tout le navigateur ; sinon, une par onglet.
+    const dbName = gateway ? `${namespace}-node` : `${namespace}-node-${tabKey()}`;
+    const nodes = await storeFor(dbName, identityOptions);
     storage.node = nodes.mode;
     identity = await loadOrCreateIdentity(nodes.store);
   }
@@ -230,8 +339,28 @@ export async function connect(lobby: Lobby, options: ConnectOptions = {}): Promi
       invited ??
       (await createPlexusUser(userIdentity as PlexusIdentity, nodeIdentity, options.profile ?? {})),
   });
-  const mesh = new Mesh(plexus, { userIdentity, avoid: options.avoid, storage });
-  await plexus.join();
+  const host =
+    gateway &&
+    new GatewayHost(plexus, gateway.environment, {
+      namespace: gateway.namespace,
+      tabId: gateway.tabId,
+      startedAt: gateway.startedAt,
+      storage,
+      onClose: gateway.release,
+    });
+  const mesh = new Mesh(host?.port ?? plexus, {
+    userIdentity,
+    avoid: options.avoid,
+    storage,
+    tabs: host?.link,
+    plexus,
+  });
+  try {
+    await plexus.join();
+  } catch (error) {
+    await host?.close();
+    throw error;
+  }
   return mesh;
 }
 

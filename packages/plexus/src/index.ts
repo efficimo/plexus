@@ -13,6 +13,7 @@ export type {
 } from "./api/handles.js";
 export type {
   Diagnostics,
+  HandleOptions,
   MeshOptions,
   Recipient,
   RequestHandler,
@@ -45,6 +46,9 @@ export { MemoryLobby } from "./lobby/MemoryLobby.js";
 export { MultiLobby } from "./lobby/MultiLobby.js";
 export type { ReadonlyObservable, ReadonlyObservableValue } from "./observable.js";
 export { Plexus } from "./Plexus.js";
+export type { TabChannel, TabEnvironment } from "./tabs/environment.js";
+export { browserTabs, MemoryTabs } from "./tabs/environment.js";
+export type { TabRole } from "./tabs/protocol.js";
 export { MemoryNetwork, MemoryTransport } from "./transport/MemoryTransport.js";
 export type {
   PeerLink,
