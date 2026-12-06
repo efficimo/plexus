@@ -1,7 +1,10 @@
 name: Deploy Demo
 
-# Manuel uniquement : la démo n'a pas encore de lobby public (GistBeacon retiré).
+# Sans lobby public, la démo publiée relie ses nœuds par lien (voir docs/link-join.md).
+# `vars.LOBBY_URL`, s'il est défini, lui donne un lobby.
 on:
+  push:
+    branches: [main]
   workflow_dispatch:
 
 permissions:

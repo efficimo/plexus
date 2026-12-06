@@ -83,6 +83,16 @@ each one reaches the opposite node through a relay (`relayé`, `via …`).
 
 > The local lobby has no TLS and no credentials: it is meant for local development only.
 
+#### Without a lobby: invite by link
+
+Add `?lobby=none` (the published demo has no lobby unless `LOBBY_URL` is set). "Inviter par
+lien" makes a one-time link carrying a signed offer; whoever opens it and joins gets an answer link
+to send back. Opening it in the inviter's browser, in any tab, opens the WebRTC link. The demo
+encodes the signal itself: JSON, `deflate-raw`, base64url, in the URL fragment (about 1.7 kB).
+To try it in one browser, use the link "l'ouvrir dans ce navigateur, comme un autre navigateur":
+it opens the offer under another namespace, and its answer link comes back to yours. Once linked,
+the nodes find the rest of the mesh through route adverts.
+
 ---
 
 ## Using the library
