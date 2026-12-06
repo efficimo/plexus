@@ -1,6 +1,6 @@
 {
   "name": "@efficimo/plexus",
-  "version": "0.1.0",
+  "version": "0.0.0",
   "description": "Distributed WebRTC mesh network — distance-vector routing between browser tabs and machines",
   "author": "efficimo",
   "license": "MIT",

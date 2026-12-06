@@ -1,14 +1,13 @@
 name: Publish
 
-# Un tag par paquet : `plexus@0.1.0` publie @efficimo/plexus 0.1.0, `constellation@0.1.0`
-# publie @efficimo/constellation. Publication sans jeton (Trusted Publisher npm, OIDC), avec
-# provenance.
+# Un tag `v0.1.0` publie @efficimo/plexus puis @efficimo/constellation, tous deux en 0.1.0 :
+# les package.json restent à 0.0.0, la version vient du tag. Publication sans jeton (Trusted
+# Publisher npm, OIDC), avec provenance.
 
 on:
   push:
     tags:
-      - "plexus@*"
-      - "constellation@*"
+      - "v*"
 
 permissions:
   id-token: write
@@ -29,17 +28,10 @@ jobs:
 
       - run: npm ci
 
-      - name: Package and version from the tag
-        id: tag
-        run: |
-          package="${GITHUB_REF_NAME%@*}"
-          version="${GITHUB_REF_NAME#*@}"
-          declared="$(node -p "require('./packages/${package}/package.json').version")"
-          if [ "$declared" != "$version" ]; then
-            echo "::error::Tag ${GITHUB_REF_NAME} but packages/${package}/package.json says ${declared}"
-            exit 1
-          fi
-          echo "package=${package}" >> "$GITHUB_OUTPUT"
+      - name: Sync versions from tag
+        run: >-
+          npm version "${GITHUB_REF_NAME#v}" --no-git-tag-version
+          -w packages/plexus -w packages/constellation
 
       - name: Lint
         run: npm run lint
@@ -54,8 +46,14 @@ jobs:
       - name: Build
         run: npm run build
 
-      - name: Copy LICENSE into the package
-        run: cp LICENSE "packages/${{ steps.tag.outputs.package }}/LICENSE"
+      - name: Copy LICENSE into the packages
+        run: |
+          cp LICENSE packages/plexus/LICENSE
+          cp LICENSE packages/constellation/LICENSE
 
-      - name: Publish
-        run: npm publish -w "packages/${{ steps.tag.outputs.package }}" --provenance
+      # Plexus d'abord : constellation en dépend. Si plexus échoue, constellation ne part pas.
+      - name: Publish @efficimo/plexus
+        run: npm publish -w packages/plexus --provenance
+
+      - name: Publish @efficimo/constellation
+        run: npm publish -w packages/constellation --provenance
