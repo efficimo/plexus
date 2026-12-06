@@ -250,6 +250,12 @@ const peer = await received.peer;
   pour un nœud déjà relié. Dans ce second cas, le lien **fusionne deux maillages**.
 - **`acceptPeer` des deux côtés**, comme pour le lobby : Bob avant de répondre, Alice avant
   d'ouvrir le lien.
+- **Sous `Mesh`, le nœud** : `Plexus.createOffer` rend `{ sessionId, signal, expiresAt }`,
+  `Plexus.acceptSignal` rend la réponse ou `{ kind: "connected", nodeId }`, et
+  `Plexus.onSessionSettled` annonce la fin de chaque session portée par l'application (lien
+  ouvert, ou `reason` : `offer expired`, `cancelled`…). `Mesh` en tire `peer`.
+- **Au plus 8 offres en attente** de réponse par nœud. Tant qu'elle n'a pas de réponse, une offre
+  n'occupe pas d'emplacement direct ; elle en prend un quand sa réponse est acceptée.
 
 ### Le lobby facultatif
 

@@ -20,6 +20,7 @@ import {
   UserVerifier,
 } from "./identity/user.js";
 import {
+  type AddressedSignal,
   DEFAULT_LOBBY_INTERVALS,
   type Lobby,
   type PresenceEntry,
@@ -43,6 +44,7 @@ import { AdvertVerifier, createAdvert, type RouteAdvert } from "./routing/advert
 import { type RouteOffer, Router } from "./routing/Router.js";
 import { Scheduler } from "./scheduler/Scheduler.js";
 import {
+  AppCarrier,
   type Candidate,
   LobbyCarrier,
   MeshCarrier,
@@ -52,13 +54,17 @@ import { type Session, Sessions } from "./signaling/sessions.js";
 import type { PeerLink, PeerTransport } from "./transport/PeerTransport.js";
 import { WebRtcTransport } from "./transport/WebRtcTransport.js";
 import type {
+  AcceptedSignal,
   Capacity,
+  CreatedOffer,
+  CreateOfferOptions,
   DropReason,
   MessageRoute,
   NodeEntry,
   PeerCandidate,
   PlexusConfig,
   PlexusEnvelope,
+  SessionSettled,
   Stamps,
   UserEntry,
 } from "./types.js";
@@ -148,6 +154,11 @@ export const SIGNAL_MESSAGE = "plexus:signal";
 /** Signaux acceptés d'un même nœud par le maillage, par `SIGNAL_WINDOW_MS`. */
 const MAX_SIGNALS_PER_NODE = 8;
 const SIGNAL_WINDOW_MS = 10_000;
+/** Validité par défaut, et maximale, d'une offre remise à l'application. */
+const DEFAULT_OFFER_TTL_MS = 10 * 60_000;
+const MAX_OFFER_TTL_MS = 60 * 60_000;
+/** Offres remises à l'application et pas encore répondues, au plus. */
+const MAX_APP_OFFERS = 8;
 /** Une récidive : `MAX_LINK_STRIKES` secondes de dépassement de la limite par lien dans la fenêtre. */
 const MAX_LINK_STRIKES = 3;
 const STRIKE_WINDOW_MS = 60_000;
@@ -234,6 +245,8 @@ export class Plexus {
   }>;
   /** Erreur interne non fatale (lobby injoignable, message rejeté…). */
   readonly onError: ReadonlyObservable<{ context: string; error: unknown }>;
+  /** Fin d'une session portée par l'application (`createOffer`, `acceptSignal`). */
+  readonly onSessionSettled: ReadonlyObservable<SessionSettled>;
 
   private readonly lobby?: Lobby;
   private readonly transport: PeerTransport;
@@ -336,6 +349,7 @@ export class Plexus {
     reason: DropReason;
   }>();
   private readonly error$ = new Observable<{ context: string; error: unknown }>();
+  private readonly sessionSettled$ = new Observable<SessionSettled>();
 
   constructor(config: PlexusConfig) {
     if (typeof config.identity?.sign !== "function" || !config.identity.nodeId) {
@@ -401,6 +415,7 @@ export class Plexus {
     this.onMessageDropped = this.messageDropped$;
     this.onRouteViolation = this.routeViolation$;
     this.onError = this.error$;
+    this.onSessionSettled = this.sessionSettled$;
 
     config.lobby?.errors?.subscribe((error) => this.error$.next({ context: "lobby", error }));
 
@@ -803,29 +818,48 @@ export class Plexus {
 
   /** Un signal arrivé par `carrier` : validé, authentifié, puis traité selon son type. */
   private async receiveSignal(raw: unknown, carrier: SignalCarrier): Promise<void> {
-    const parsed = SignalMessageSchema.safeParse(raw);
-    if (!parsed.success) {
-      this.error$.next({
-        context: "signal",
-        error: new Error(`Malformed signal: ${z.prettifyError(parsed.error)}`),
-      });
+    let message: AddressedSignal | undefined;
+    try {
+      message = await this.checkSignal(raw, true);
+    } catch (error) {
+      this.error$.next({ context: "signal", error });
       return;
     }
+    if (!message) return;
+    if (message.kind === "offer") void this.handleOffer(message, carrier);
+    else if (message.kind === "answer") void this.handleAnswer(message);
+    else this.handleReject(message);
+  }
+
+  /**
+   * Valide et authentifie un signal. Lève une erreur s'il est mal formé, expiré ou non
+   * authentique ; rend `undefined` s'il ne concerne pas ce nœud. Le lobby et le maillage ne portent
+   * que des signaux adressés (`addressed`) ; l'application, aussi une offre sans destinataire.
+   */
+  private async checkSignal(raw: unknown, addressed: true): Promise<AddressedSignal | undefined>;
+  private async checkSignal(raw: unknown, addressed: boolean): Promise<SignalMessage | undefined>;
+  private async checkSignal(raw: unknown, addressed: boolean): Promise<SignalMessage | undefined> {
+    const parsed = SignalMessageSchema.safeParse(raw);
+    if (!parsed.success) {
+      throw new Error(`Malformed signal: ${z.prettifyError(parsed.error)}`);
+    }
     const message = parsed.data;
-    if (message.to !== this.nodeId || message.from === this.nodeId) return;
+    if (message.from === this.nodeId) return undefined;
+    if (
+      message.to === undefined ? addressed || message.kind !== "offer" : message.to !== this.nodeId
+    ) {
+      return undefined;
+    }
     if (
       !(await isAuthenticSignal(message)) ||
       !(await this.userVerifier.verify(message.fromUser, message.from))
     ) {
-      this.error$.next({
-        context: "signal",
-        error: new Error(`Rejected unauthenticated signal claiming to come from ${message.from}`),
-      });
-      return;
+      throw new Error(`Rejected unauthenticated signal claiming to come from ${message.from}`);
     }
-    if (message.kind === "offer") void this.handleOffer(message, carrier);
-    else if (message.kind === "answer") void this.handleAnswer(message);
-    else this.handleReject(message);
+    if (message.expiresAt !== undefined && message.expiresAt < Date.now()) {
+      throw new Error(`Expired signal from ${message.from}`);
+    }
+    return message;
   }
 
   private async handleOffer(message: SignalMessage, carrier: SignalCarrier): Promise<void> {
@@ -857,7 +891,11 @@ export class Plexus {
       },
       carrier,
       startedAt: now,
-      deadline: now + this.config.connectTimeoutMs,
+      // Par l'application, la réponse fait le chemin inverse de l'offre : elle a le même délai.
+      deadline:
+        carrier.name === "app"
+          ? Math.max(now + this.config.connectTimeoutMs, message.expiresAt ?? 0)
+          : now + this.config.connectTimeoutMs,
     };
     this.startSession(session);
     try {
@@ -867,7 +905,8 @@ export class Plexus {
         return;
       }
       session.answer = answer;
-      await carrier.send(await this.signalTo(from, sessionId, "answer", answer.sdp));
+      const expiresAt = carrier.name === "app" ? session.deadline : undefined;
+      await carrier.send(await this.signalTo(from, sessionId, "answer", answer.sdp, expiresAt));
       this.openLink(session, await answer.link);
     } catch (error) {
       this.failSession(session, error);
@@ -914,20 +953,30 @@ export class Plexus {
     }
   }
 
-  private async signalTo(
+  private signalTo(
     to: string,
     sessionId: string,
     kind: SignalMessage["kind"],
     sdp?: string,
-  ): Promise<SignalMessage> {
-    const unsigned = {
+    expiresAt?: number,
+  ): Promise<AddressedSignal> {
+    return this.signSignal({ to, sessionId, kind, sdp, expiresAt }) as Promise<AddressedSignal>;
+  }
+
+  private async signSignal(fields: {
+    to?: string;
+    sessionId: string;
+    kind: SignalMessage["kind"];
+    sdp?: string;
+    expiresAt?: number;
+  }): Promise<SignalMessage> {
+    const unsigned: UnsignedSignal = {
       from: this.nodeId,
       fromInstanceId: this.instanceId,
       fromUser: this.currentUser,
-      to,
-      sessionId,
-      kind,
-      sdp,
+      ...definedOnly(fields),
+      sessionId: fields.sessionId,
+      kind: fields.kind,
       sentAt: Date.now(),
     };
     return {
@@ -935,6 +984,127 @@ export class Plexus {
       publicKey: this.identity.publicKey,
       signature: await this.identity.sign(signalBytes(unsigned)),
     };
+  }
+
+  // --- Signaux portés par l'application ---
+
+  /**
+   * Une offre à remettre par l'application (lien, QR code…), valable pour le premier nœud qui y
+   * répond par `acceptSignal`. Sa réponse revient par le même chemin : `acceptSignal` sur ce nœud
+   * ouvre alors le lien. Tant que personne n'y a répondu, l'offre n'occupe pas d'emplacement.
+   */
+  async createOffer(options: CreateOfferOptions = {}): Promise<CreatedOffer> {
+    this.assertJoined();
+    const ttlMs = options.ttlMs ?? DEFAULT_OFFER_TTL_MS;
+    if (!(ttlMs > 0 && ttlMs <= MAX_OFFER_TTL_MS)) {
+      throw new RangeError(`ttlMs must be in ]0, ${MAX_OFFER_TTL_MS}]`);
+    }
+    const waiting = this.sessions
+      .all()
+      .filter((session) => session.carrier.name === "app" && !session.remote).length;
+    if (waiting >= MAX_APP_OFFERS) {
+      throw new PlexusStateError(`At most ${MAX_APP_OFFERS} offers may wait for an answer`);
+    }
+    const now = Date.now();
+    const expiresAt = now + ttlMs;
+    const session: Session = {
+      sessionId: crypto.randomUUID(),
+      role: "offer",
+      carrier: new AppCarrier(),
+      startedAt: now,
+      deadline: expiresAt,
+    };
+    this.startSession(session);
+    try {
+      const offer = await this.transport.createOffer();
+      if (!this.sessions.has(session)) {
+        offer.cancel();
+        throw new PlexusStateError("Offer cancelled before it was created");
+      }
+      session.offer = offer;
+      const { sessionId } = session;
+      const signal = await this.signSignal({ sessionId, kind: "offer", sdp: offer.sdp, expiresAt });
+      return { sessionId, signal, expiresAt };
+    } catch (error) {
+      this.failSession(session, error);
+      throw error;
+    }
+  }
+
+  /**
+   * Un signal remis par l'application. Une offre (`createOffer` d'un autre nœud) : rend la réponse
+   * à lui remettre, si `acceptPeer` l'accepte. Une réponse à une offre de ce nœud : ouvre le lien.
+   * Lève une erreur pour un signal invalide, expiré, inattendu ou refusé.
+   */
+  async acceptSignal(raw: unknown): Promise<AcceptedSignal> {
+    this.assertJoined();
+    const message = await this.checkSignal(raw, false);
+    if (!message) throw new PlexusStateError("Signal not addressed to this node");
+    if (message.kind === "offer") return this.answerAppOffer(message);
+    if (message.kind === "answer") return this.completeAppOffer(message);
+    throw new PlexusStateError("Unexpected reject signal");
+  }
+
+  /** Abandonne une offre de `createOffer`. Faux si elle n'est plus en cours. */
+  cancelOffer(sessionId: string): boolean {
+    const session = this.sessions.offer(sessionId);
+    if (session?.carrier.name !== "app") return false;
+    this.endSession(session, "cancelled");
+    return true;
+  }
+
+  private async answerAppOffer(message: SignalMessage): Promise<AcceptedSignal> {
+    if (!message.sdp) throw new PlexusStateError("Offer without SDP");
+    const carrier = new AppCarrier();
+    void this.handleOffer(message, carrier).finally(() => carrier.close("Offer not answered"));
+    const signal = await carrier.reply;
+    return {
+      kind: "answer",
+      sessionId: message.sessionId,
+      from: candidateOf(message.from, message.publicKey, message.fromUser),
+      signal,
+    };
+  }
+
+  private async completeAppOffer(message: SignalMessage): Promise<AcceptedSignal> {
+    const { from, sessionId } = message;
+    const session = this.sessions.offer(sessionId);
+    if (!session?.offer || session.carrier.name !== "app" || !message.sdp) {
+      throw new PlexusStateError("No pending offer for this answer");
+    }
+    if (session.remote) throw new PlexusStateError("Offer already answered");
+    if (
+      this.banned.has(from) ||
+      !(await this.accepts(candidateOf(from, message.publicKey, message.fromUser)))
+    ) {
+      throw new PlexusStateError(`Peer ${from} refused`);
+    }
+    // L'application a pu répondre de façon asynchrone : l'état a pu changer entre-temps.
+    if (!this.sessions.has(session) || session.remote) {
+      throw new PlexusStateError("No pending offer for this answer");
+    }
+    if (this.peers.has(from) || this.sessions.forNode(from)) {
+      throw new PlexusStateError(`Already connected or connecting to ${from}`);
+    }
+    if (this.freeSlots() === 0) throw new PlexusStateError("No free direct slot");
+    this.sessions.bind(session, {
+      nodeId: from,
+      instanceId: message.fromInstanceId,
+      publicKey: message.publicKey,
+      user: message.fromUser,
+    });
+    session.deadline = Date.now() + this.config.connectTimeoutMs;
+    this.peerConnecting$.next({ nodeId: from });
+    this.publishState();
+    try {
+      const link = await session.offer.complete(message.sdp, from);
+      this.openLink(session, link);
+      if (this.peers.get(from)?.link !== link) throw new Error("Link refused");
+    } catch (error) {
+      this.failSession(session, error);
+      throw error;
+    }
+    return { kind: "connected", sessionId, nodeId: from };
   }
 
   // --- Cycle de vie des connexions ---
@@ -953,7 +1123,12 @@ export class Plexus {
   private sweep(): void {
     const now = Date.now();
     for (const session of this.sessions.all()) {
-      if (session.deadline < now) this.failSession(session, new Error("connection timed out"));
+      if (session.deadline < now) {
+        this.failSession(
+          session,
+          new Error(session.remote ? "connection timed out" : "offer expired"),
+        );
+      }
     }
     this.routesLost(this.router.expire(3 * this.config.routeAdvertIntervalMs));
     for (const message of this.pending.expire(this.config.pendingTtlMs)) {
@@ -976,6 +1151,14 @@ export class Plexus {
     if (!this.sessions.delete(session)) return;
     session.offer?.cancel();
     session.answer?.cancel();
+    if (session.carrier instanceof AppCarrier) session.carrier.close(reason);
+    if (session.carrier.name === "app") {
+      this.sessionSettled$.next({
+        sessionId: session.sessionId,
+        ...(session.remote && { nodeId: session.remote.nodeId }),
+        reason,
+      });
+    }
     if (!session.remote) return;
     this.peerLost$.next({ nodeId: session.remote.nodeId, reason });
     this.publishState();
@@ -1034,6 +1217,9 @@ export class Plexus {
       },
     });
     this.peerConnected$.next({ nodeId, userId: pending.user.certificate.userId });
+    if (session.carrier.name === "app") {
+      this.sessionSettled$.next({ sessionId: session.sessionId, nodeId });
+    }
     this.publishState();
     void this.flushPending(nodeId);
     void this.greet(nodeId).catch((error) => this.error$.next({ context: "routes", error }));
@@ -1972,11 +2158,13 @@ function signalBytes(message: UnsignedSignal): Uint8Array<ArrayBuffer> {
     message.fromInstanceId,
     message.fromUser.certificate.signature,
     message.fromUser.profile.signature,
-    message.to,
+    // `id()` n'accepte pas la chaîne vide : pas de confusion avec un destinataire.
+    message.to ?? "",
     message.sessionId,
     message.kind,
     message.sdp ?? "",
     message.sentAt,
+    ...(message.expiresAt === undefined ? [] : [message.expiresAt]),
   ]);
 }
 

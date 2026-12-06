@@ -133,11 +133,17 @@ export const SignalMessageSchema = z.object({
   fromInstanceId: id(),
   /** Utilisateur de l'émetteur, vérifié avant toute connexion (`acceptPeer`). */
   fromUser: PlexusUserSchema,
-  to: id(),
+  /**
+   * Destinataire. Absent d'une offre remise à l'application (`createOffer`) : elle vaut pour le
+   * premier nœud qui y répond.
+   */
+  to: z.optional(id()),
   sessionId: id(),
   kind: z.enum(["offer", "answer", "reject"]),
   sdp: z.optional(text(65_536)),
   sentAt: timestamp(),
+  /** Au-delà, le signal est ignoré. Signé, comme le reste. */
+  expiresAt: z.optional(timestamp()),
   /** Clé publique de l'émetteur : `from` doit en être l'empreinte. */
   publicKey: PublicKeyJwkSchema,
   /**

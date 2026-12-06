@@ -17,13 +17,13 @@ export interface Session {
   readonly sessionId: string;
   /** `offer` : ce nœud a fait l'offre ; `answer` : il y répond. */
   readonly role: "offer" | "answer";
-  /** Le pair, s'il est connu (une offre au porteur ne le connaît qu'à la réponse). */
-  readonly remote?: Remote;
+  /** Le pair, s'il est connu (une offre au porteur ne le connaît qu'à la réponse : `bind`). */
+  remote?: Remote;
   /** Par où viennent et partent les signaux de cette session. */
   readonly carrier: SignalCarrier;
   readonly startedAt: number;
   /** Au-delà, la session échoue (`connection timed out`). */
-  readonly deadline: number;
+  deadline: number;
   offer?: PendingOffer;
   answer?: PendingAnswer;
 }
@@ -50,6 +50,15 @@ export class Sessions {
     this.current.add(session);
     if (session.role === "offer") this.offers.set(session.sessionId, session);
     if (session.remote) this.byNode.set(session.remote.nodeId, session as BoundSession);
+  }
+
+  /** Rattache une offre au porteur au pair qui y a répondu : elle occupe alors un emplacement. */
+  bind(session: Session, remote: Remote): BoundSession {
+    if (!this.current.has(session) || session.remote) throw new Error("Session already bound");
+    if (this.byNode.has(remote.nodeId)) throw new Error(`Already connecting to ${remote.nodeId}`);
+    session.remote = remote;
+    this.byNode.set(remote.nodeId, session as BoundSession);
+    return session as BoundSession;
   }
 
   /** L'offre de ce nœud qui porte cet identifiant. */

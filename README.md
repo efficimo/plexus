@@ -93,7 +93,7 @@ each one reaches the opposite node through a relay (`relayé`, `via …`).
 | ------------------------------------------------------------------------------------------ | ---------- |
 | Discovery through one or several lobbies, addressed WebRTC signalling                      | ✅         |
 | WebRTC signalling through the mesh (end-to-end encrypted); the lobby is optional           | ✅         |
-| First link without a lobby: signed offer and answer carried by the application             | ⏳ planned |
+| First link without a lobby: signed offer and answer carried by the application             | ✅         |
 | Direct WebRTC connections, reconnection of a restarted peer                                | ✅         |
 | `send` / `broadcast` / `request`, directly or through relays                               | ✅         |
 | Multi-hop routing (distance-vector, route adverts signed by the destination)               | ✅         |
@@ -339,8 +339,37 @@ node, so a full node is left alone. A node with a single direct neighbour propos
 not to depend on it. `meshSignaling: false` turns this off.
 
 The lobby is then optional: `Plexus.connect(options)` starts a node alone, until a first link is
-opened otherwise (see [docs/link-join.md](docs/link-join.md)). Without a lobby, a node that
-restarts on its own needs a new first link to come back.
+opened by the application. Without a lobby, a node that restarts on its own needs a new first link
+to come back.
+
+#### A first link carried by the application
+
+Plexus hands out a signed offer; how it travels (URL, QR code, chat message) and how it is encoded
+is up to the application. The answer travels back the same way, and `acceptSignal` takes both:
+
+```ts
+// Alice
+const offer = await mesh.createOffer({ ttlMs: 10 * 60_000 }); // 10 min by default, 1 h at most
+share(JSON.stringify(offer.signal)); // the application's job
+const bob = await offer.peer; // once Bob's answer has been accepted
+
+// Bob
+const received = await mesh.acceptSignal(JSON.parse(text)); // validated and verified by Plexus
+if (received.kind === "answer") {
+  received.from; // who invites: nodeId, userId, signed profile, to show before answering
+  share(JSON.stringify(received.signal));
+}
+
+// Alice, when the answer comes back
+await mesh.acceptSignal(JSON.parse(answerText)); // { kind: "connected", peer }
+```
+
+An offer has no recipient: the first valid answer uses it up, before `expiresAt`. `acceptPeer`
+applies on both sides; a tampered or expired signal is rejected. At most 8 offers wait for an
+answer at a time, and a waiting offer takes no direct slot; `offer.cancel()` drops it. Once linked,
+the node finds the rest of the mesh through route adverts, and links to it through the mesh. In a
+satellite tab the offer lives in the gateway: it is lost if that tab closes. Design:
+[docs/link-join.md](docs/link-join.md).
 
 ### Diagnostics
 

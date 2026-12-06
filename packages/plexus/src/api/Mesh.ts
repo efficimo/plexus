@@ -2,6 +2,7 @@ import { Observable, ObservableValue, type SubscriptionInterface } from "@effici
 import { PlexusStateError } from "../errors.js";
 import type { PlexusIdentity } from "../identity/PlexusIdentity.js";
 import type { IdentityStoreMode } from "../identity/stores/detect.js";
+import type { SignalMessage } from "../lobby/Lobby.js";
 import type { ReadonlyObservable, ReadonlyObservableValue } from "../observable.js";
 import { Plexus } from "../Plexus.js";
 import { checkTypeRate, type TypeRate } from "../rate/limits.js";
@@ -13,7 +14,15 @@ import {
   type TabLink,
   type TabRole,
 } from "../tabs/protocol.js";
-import type { Capacity, DropReason, MessageRoute, PlexusEnvelope, Stamps } from "../types.js";
+import type {
+  Capacity,
+  CreateOfferOptions,
+  DropReason,
+  MessageRoute,
+  PeerCandidate,
+  PlexusEnvelope,
+  Stamps,
+} from "../types.js";
 import {
   type Channel,
   type ChannelContract,
@@ -42,6 +51,32 @@ import {
   type Report,
   Subscription,
 } from "./stream.js";
+
+/**
+ * Une offre à remettre par l'application (`Mesh.createOffer`). `peer` se résout à l'ouverture du
+ * lien, ou échoue avec la raison de l'échec (expirée, annulée, refusée…).
+ */
+export interface MeshOffer {
+  sessionId: string;
+  /** À transmettre tel quel à l'autre nœud, qui le passe à `acceptSignal`. */
+  signal: SignalMessage;
+  expiresAt: number;
+  peer: Promise<Peer>;
+  /** Abandonne l'offre ; faux si elle n'était plus en cours. */
+  cancel(): Promise<boolean>;
+}
+
+/**
+ * Résultat de `Mesh.acceptSignal`. `answer` : la réponse à remettre à l'auteur de l'offre ;
+ * `peer` se résout quand il l'aura reçue et que le lien s'ouvre. `connected` : le lien est ouvert.
+ */
+export type MeshAcceptance =
+  | { kind: "answer"; from: PeerCandidate; signal: SignalMessage; peer: Promise<Peer> }
+  | { kind: "connected"; peer: Peer };
+
+type SignalPort = Required<
+  Pick<MeshPort, "createOffer" | "acceptSignal" | "cancelOffer" | "onSessionSettled">
+>;
 
 /** Traite une requête : la valeur retournée répond, une exception fait échouer la requête. */
 export type RequestHandler<T = unknown, R = unknown> = (request: Message<T>) => R | Promise<R>;
@@ -469,6 +504,85 @@ export class Mesh {
       defaults,
       (context, error) => this.errors$.next({ context, error }),
     ) as unknown as Channel<M, Q, R>;
+  }
+
+  /**
+   * Une offre de lien à remettre par l'application, hors de tout lobby : son encodage (URL, QR
+   * code…) et son transport lui reviennent. Le premier nœud qui y répond par `acceptSignal`
+   * obtient une réponse, à rapporter ici par `acceptSignal` : le lien s'ouvre alors.
+   */
+  async createOffer(options: CreateOfferOptions = {}): Promise<MeshOffer> {
+    const port = this.signalPort();
+    const { sessionId, signal, expiresAt } = await port.createOffer(options);
+    return {
+      sessionId,
+      signal,
+      expiresAt,
+      peer: this.settlement(port, sessionId).peer,
+      cancel: async () => port.cancelOffer(sessionId),
+    };
+  }
+
+  /**
+   * Un signal remis par l'application : une offre d'un autre nœud (rend la réponse à lui
+   * rapporter), ou la réponse à une offre de ce nœud (ouvre le lien). Lève une erreur pour un
+   * signal invalide, expiré, inattendu, ou un pair refusé par `acceptPeer`.
+   */
+  async acceptSignal(signal: unknown): Promise<MeshAcceptance> {
+    const port = this.signalPort();
+    // Avant l'appel : le lien peut s'ouvrir avant qu'il ne rende la main.
+    const sessionId = (signal as { sessionId?: unknown } | null)?.sessionId;
+    const settlement = typeof sessionId === "string" ? this.settlement(port, sessionId) : undefined;
+    try {
+      const accepted = await port.acceptSignal(signal);
+      if (accepted.kind === "connected") {
+        settlement?.dispose();
+        return { kind: "connected", peer: this.peerOf(accepted.nodeId) };
+      }
+      return {
+        kind: "answer",
+        from: accepted.from,
+        signal: accepted.signal,
+        peer: (settlement ?? this.settlement(port, accepted.sessionId)).peer,
+      };
+    } catch (error) {
+      settlement?.dispose();
+      throw error;
+    }
+  }
+
+  private signalPort(): SignalPort {
+    const { port } = this;
+    if (!port.createOffer || !port.acceptSignal || !port.cancelOffer || !port.onSessionSettled) {
+      throw new PlexusStateError("This node does not carry application signals");
+    }
+    return port as MeshPort & SignalPort;
+  }
+
+  /** Le pair au bout de la session, quand son lien s'ouvre ; l'échec, sinon. */
+  private settlement(
+    port: SignalPort,
+    sessionId: string,
+  ): { peer: Promise<Peer>; dispose(): void } {
+    let subscription: SubscriptionInterface | undefined;
+    const peer = new Promise<Peer>((resolve, reject) => {
+      subscription = port.onSessionSettled.subscribe((settled) => {
+        if (settled.sessionId !== sessionId) return;
+        subscription?.unsubscribe();
+        if (settled.reason === undefined && settled.nodeId !== undefined) {
+          resolve(this.peerOf(settled.nodeId));
+        } else {
+          reject(new PlexusStateError(settled.reason ?? "Session ended"));
+        }
+      });
+    });
+    // Une offre annulée sans que personne n'attende `peer` ne doit pas lever d'alerte.
+    peer.catch(() => {});
+    return { peer, dispose: () => subscription?.unsubscribe() };
+  }
+
+  private peerOf(nodeId: string): Peer {
+    return this.directory.peerFor(nodeId, this.port.nodes.getValue()[nodeId]?.userId, 1);
   }
 
   /** Oublie un utilisateur du carnet (`seen`), ou tout le carnet sans argument. */

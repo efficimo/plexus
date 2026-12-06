@@ -135,7 +135,15 @@ export interface RequestEvent {
   route: MessageRoute;
 }
 
-export type Operation = "send" | "broadcast" | "request" | "updateProfile" | "refreshRates";
+export type Operation =
+  | "send"
+  | "broadcast"
+  | "request"
+  | "updateProfile"
+  | "refreshRates"
+  | "createOffer"
+  | "acceptSignal"
+  | "cancelOffer";
 
 /** Satellite → gateway. */
 export type SatelliteFrame =
@@ -160,7 +168,7 @@ export type GatewayFrame =
   | { kind: "result"; to: string; id: string; ok: false; error: WireError }
   | { kind: "refused"; to: string; type: string; reason: string };
 
-export type EventName = "message" | "response" | "dropped" | "violation" | "error";
+export type EventName = "message" | "response" | "dropped" | "violation" | "error" | "session";
 
 export function isFrame<T extends { kind: string }>(value: unknown): value is T {
   return typeof (value as { kind?: unknown } | null)?.kind === "string";

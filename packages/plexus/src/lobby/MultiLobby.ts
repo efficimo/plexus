@@ -1,6 +1,13 @@
 import { Observable } from "@efficimo/observable";
 import type { ReadonlyObservable } from "../observable.js";
-import type { Lobby, LobbyIntervals, LobbyOptions, PresenceEntry, SignalMessage } from "./Lobby.js";
+import type {
+  AddressedSignal,
+  Lobby,
+  LobbyIntervals,
+  LobbyOptions,
+  PresenceEntry,
+  SignalMessage,
+} from "./Lobby.js";
 
 /**
  * Plusieurs lobbys vus comme un seul : plus de point unique de défaillance pour l'amorçage.
@@ -48,7 +55,7 @@ export class MultiLobby implements Lobby {
     return [...latest.values()];
   }
 
-  async signal(message: SignalMessage): Promise<void> {
+  async signal(message: AddressedSignal): Promise<void> {
     await this.all((lobby) => lobby.signal(message));
   }
 

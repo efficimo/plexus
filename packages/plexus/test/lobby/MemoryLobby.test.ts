@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { PlexusUser } from "../../src/identity/user.js";
-import type { SignalMessage } from "../../src/lobby/Lobby.js";
+import type { AddressedSignal } from "../../src/lobby/Lobby.js";
 import { MemoryLobby } from "../../src/lobby/MemoryLobby.js";
 
 const key = { kty: "EC" as const, crv: "P-256" as const, x: "x", y: "y" };
@@ -16,7 +16,7 @@ const presence = {
   publicKey: key,
   signature: "sig",
 };
-const signal = (to: string): SignalMessage => ({
+const signal = (to: string): AddressedSignal => ({
   from: "a",
   fromInstanceId: "i",
   fromUser: user,

@@ -1,7 +1,7 @@
 import type * as z from "zod/mini";
 import type { PlexusIdentity, PublicKeyJwk } from "./identity/PlexusIdentity.js";
 import type { PlexusUser, UserMetadata, UserProfile } from "./identity/user.js";
-import type { Lobby } from "./lobby/Lobby.js";
+import type { Lobby, SignalMessage } from "./lobby/Lobby.js";
 import type { RateOptions } from "./rate/limits.js";
 import type { PeerTransport } from "./transport/PeerTransport.js";
 import type {
@@ -155,6 +155,39 @@ export interface PeerCandidate {
   /** Utilisateur vérifié du nœud : une liste blanche peut porter sur des utilisateurs. */
   userId: string;
   metadata: UserMetadata;
+}
+
+/** Options de `Plexus.createOffer`. */
+export interface CreateOfferOptions {
+  /** Durée de validité de l'offre (défaut : 10 min, au plus 1 h). */
+  ttlMs?: number;
+}
+
+/** Une offre à remettre par l'application : au premier nœud qui y répondra. */
+export interface CreatedOffer {
+  sessionId: string;
+  /** Signée, sans destinataire. À transmettre telle quelle ; son encodage revient à l'application. */
+  signal: SignalMessage;
+  expiresAt: number;
+}
+
+/**
+ * Résultat de `Plexus.acceptSignal`. `answer` : l'offre est acceptée, `signal` est la réponse à
+ * remettre à son auteur ; le lien s'ouvrira quand il l'aura reçue. `connected` : la réponse à une
+ * offre de ce nœud a ouvert le lien.
+ */
+export type AcceptedSignal =
+  | { kind: "answer"; sessionId: string; from: PeerCandidate; signal: SignalMessage }
+  | { kind: "connected"; sessionId: string; nodeId: string };
+
+/**
+ * Fin d'une session portée par l'application : lien ouvert avec `nodeId`, ou échec (`reason` :
+ * offre expirée, annulée, refusée, délai dépassé…).
+ */
+export interface SessionSettled {
+  sessionId: string;
+  nodeId?: string;
+  reason?: string;
 }
 
 /** Utilisateur connu du maillage et ses nœuds. */

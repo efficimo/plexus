@@ -1,7 +1,7 @@
 import { Observable } from "@efficimo/observable";
 import type { PublicKeyJwk } from "../identity/PlexusIdentity.js";
 import type { PlexusUser } from "../identity/user.js";
-import type { Lobby, SignalMessage } from "../lobby/Lobby.js";
+import type { AddressedSignal, Lobby } from "../lobby/Lobby.js";
 import type { ReadonlyObservable } from "../observable.js";
 
 /**
@@ -11,7 +11,7 @@ import type { ReadonlyObservable } from "../observable.js";
  */
 export interface SignalCarrier {
   readonly name: "lobby" | "mesh" | "app";
-  send(message: SignalMessage): Promise<void>;
+  send(message: AddressedSignal): Promise<void>;
   /** Signaux reçus, non vérifiés : `Plexus` les valide et les authentifie. */
   readonly incoming: ReadonlyObservable<unknown>;
 }
@@ -29,7 +29,7 @@ export class LobbyCarrier implements SignalCarrier {
     this.incoming = this.incoming$;
   }
 
-  send(message: SignalMessage): Promise<void> {
+  send(message: AddressedSignal): Promise<void> {
     return this.lobby.signal(message);
   }
 
@@ -49,17 +49,50 @@ export class MeshCarrier implements SignalCarrier {
   readonly incoming: ReadonlyObservable<unknown>;
   private readonly incoming$ = new Observable<unknown>();
 
-  constructor(private readonly emit: (message: SignalMessage) => Promise<void>) {
+  constructor(private readonly emit: (message: AddressedSignal) => Promise<void>) {
     this.incoming = this.incoming$;
   }
 
-  send(message: SignalMessage): Promise<void> {
+  send(message: AddressedSignal): Promise<void> {
     return this.emit(message);
   }
 
   /** Un signal reçu par le maillage, d'un émetteur déjà vérifié (`stamps.from`). */
   receive(message: unknown): void {
     this.incoming$.next(message);
+  }
+}
+
+/**
+ * L'application comme porteur, pour une seule offre reçue (`Plexus.acceptSignal`) : elle remet
+ * l'offre, et reçoit en retour la réponse à acheminer, ou l'échec.
+ */
+export class AppCarrier implements SignalCarrier {
+  readonly name = "app";
+  /** L'application remet ses signaux par `acceptSignal` : rien n'arrive par ici. */
+  readonly incoming: ReadonlyObservable<unknown> = new Observable<unknown>();
+  /** La réponse à remettre à l'auteur de l'offre. */
+  readonly reply: Promise<AddressedSignal>;
+  private resolve!: (message: AddressedSignal) => void;
+  private reject!: (error: Error) => void;
+
+  constructor() {
+    this.reply = new Promise((resolve, reject) => {
+      this.resolve = resolve;
+      this.reject = reject;
+    });
+    // L'échec est lu par `acceptSignal` ; s'il arrive après la réponse, il n'est lu par personne.
+    this.reply.catch(() => {});
+  }
+
+  async send(message: AddressedSignal): Promise<void> {
+    if (message.kind === "answer") this.resolve(message);
+    else this.reject(new Error("Offer refused"));
+  }
+
+  /** La session a pris fin : sans réponse envoyée, `reply` échoue avec cette raison. */
+  close(reason: string): void {
+    this.reject(new Error(reason));
   }
 }
 
