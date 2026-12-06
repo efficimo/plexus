@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
+import { defineChannel } from "../../src/api/channel.js";
 import { type Mesh, NO_HANDLER } from "../../src/api/Mesh.js";
 import { PlexusRemoteError, PlexusStateError } from "../../src/errors.js";
 import { PlexusIdentity } from "../../src/identity/PlexusIdentity.js";
@@ -118,7 +119,7 @@ describe("Onglets : un nœud par navigateur", () => {
   it("un message reçu arrive dans tous les onglets ; un satellite envoie par le gateway", async () => {
     const { first, second, bob } = await setup();
     const inbox = (mesh: Mesh) =>
-      new Promise<unknown>((resolve) => mesh.messages.subscribe((m) => resolve(m.body)));
+      new Promise<unknown>((resolve) => mesh.subscribe((m) => resolve(m.body)));
     const both = Promise.all([inbox(first), inbox(second)]);
     await bob.send(first.me.nodeId, "hello", "tous");
     assert.deepEqual(await both, ["tous", "tous"]);
@@ -147,7 +148,9 @@ describe("Onglets : un nœud par navigateur", () => {
     first.handle("who", () => "first");
     assert.equal(await bob.request(target, "who"), "first");
 
-    second.channel<string>("edit:abc").handle(({ body }) => `édité : ${body}`);
+    second
+      .channel(defineChannel<never, string>("edit:abc"))
+      .handle(({ body }) => `édité : ${body}`);
     await eventually(async () => (await answer("edit:abc", "x")) === "édité : x", "canal");
 
     await second.close();
@@ -329,7 +332,9 @@ describe("Onglets : un nœud par navigateur", () => {
       const bob = await (await w.browser("bob")).tab();
       const nodeId = first.me.nodeId;
       second.handle("who", () => "second");
-      third.channel<string>("edit:abc").handle(({ body }) => `édité : ${body}`);
+      third
+        .channel(defineChannel<never, string>("edit:abc"))
+        .handle(({ body }) => `édité : ${body}`);
       third.handle("solo", () => "third", { exclusive: true });
       const invite = await third.me.user.inviteDevice();
       await eventually(

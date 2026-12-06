@@ -136,7 +136,7 @@ mesh.peers.subscribe((peers) => console.log(peers.map((peer) => peer.nodeId)));
 mesh.users.subscribe((users) => console.log(users.map((user) => user.profile.getValue().name)));
 
 // What arrives
-mesh.messages.subscribe(({ from, type, body }) => {
+mesh.subscribe(({ from, type, body }) => {
   console.log(from.user.profile.getValue().name, type, body);
 });
 
@@ -184,30 +184,49 @@ handler is still running.
 
 ### Typed channels
 
-A channel is a typed view over one message type, with optional validation of what is received —
-any [Standard Schema](https://standardschema.dev) works (Zod, Valibot, ArkType…). On the wire,
-nothing changes.
+A channel is declared once, as a contract shared by both sides: its name (the message type on the
+wire) and, for each kind of exchange, an optional schema — any
+[Standard Schema](https://standardschema.dev) works (Zod, Valibot, ArkType…). On the wire, nothing
+changes.
 
 ```typescript
+import { defineChannel } from "@efficimo/plexus";
 import * as z from "zod/mini";
 
-const chat = mesh.channel("chat", z.object({ text: z.string() }));
-chat.messages.subscribe(({ from, body }) => console.log(body.text)); // invalid bodies: see below
+export const Chat = defineChannel("chat", { message: z.object({ text: z.string() }) });
+export const Search = defineChannel("search", {
+  request: z.object({ q: z.string() }), // the body of a request
+  response: z.array(z.string()), // its response
+});
+// Typing only, no validation at runtime: <Message, Request, Response>
+export const Cursor = defineChannel<{ x: number; y: number }>("cursor");
+
+const chat = mesh.channel(Chat);
+chat.subscribe(({ from, body }) => console.log(body.text)); // invalid bodies: see below
 await chat.broadcast({ text: "Hello" });
 await chat.send(peer, { text: "Hi" });
+
+const search = mesh.channel(Search, { timeout: 2_000 }); // default send options
+search.handle(({ body }) => index.find(body.q)); // must return string[]
+const hits = await search.request(peer, { q: "plexus" }); // string[], validated
 ```
 
-Rejected bodies are reported on `mesh.diagnostics.errors`, with the context `channel chat`.
+A kind of exchange without a schema (or `never` in the generics) is closed: `Chat` has no
+`request` and `Search` no `send`, and the compiler says so. What arrives is always validated: a
+message before `subscribe`, a request before `handle` (refused: the caller gets `INVALID`), a
+response twice — when the handler returns it, to catch your own bug, and when it reaches the
+caller, who must not trust the peer (`PlexusValidationError`). What leaves is only typed. Rejected
+bodies are also reported on `mesh.diagnostics.errors`, with the context `channel chat`.
 
 ### Message errors: `subscribe(…).catch(…).finally(…)`
 
-Every message stream — `mesh.messages`, `channel.messages`, `peer.messages` — and every `handle`
+Every `subscribe` — on `mesh`, a channel or a peer — and every `handle`
 returns the same chainable subscription. `.catch` receives what happened to a message besides its
 normal delivery, as a `MessageError` discriminated by `kind`; `.finally` runs once, when the
 subscription stops (`unsubscribe()`, `mesh.close()`, or the peer leaving the mesh).
 
 ```typescript
-chat.messages
+chat
   .subscribe(({ from, body }) => console.log(body.text)) // valid bodies only, typed
   .catch((error) => {
     switch (error.kind) {
@@ -227,12 +246,12 @@ chat.messages
 chat.handle(({ body }) => body.text.toUpperCase()).catch((error) => console.error(error)); // "invalid", "handler" (the handler threw), "crossed"
 ```
 
-| `kind`    | When                                                  | Seen by                                |
-| --------- | ----------------------------------------------------- | -------------------------------------- |
-| `invalid` | body refused by the channel schema                    | `channel.messages`, `channel.handle`   |
-| `handler` | a request handler threw (the caller gets the failure) | `handle`, `channel.handle`             |
-| `crossed` | the message crossed nodes its sender asked to avoid   | every stream that delivers the message |
-| `dropped` | dropped on arrival; `claimedFrom` is not verified     | `mesh.messages`, `channel.messages`    |
+| `kind`    | When                                                 | Seen by                                |
+| --------- | ---------------------------------------------------- | -------------------------------------- |
+| `invalid` | body refused by the channel schema                   | `channel.subscribe`, `channel.handle`  |
+| `handler` | a request handler threw, or its response was refused | `handle`, `channel.handle`             |
+| `crossed` | the message crossed nodes its sender asked to avoid  | every stream that delivers the message |
+| `dropped` | dropped on arrival; `claimedFrom` is not verified    | `mesh.subscribe`, `channel.subscribe`  |
 
 A stream goes on after an error: `.catch` is called once per failed message. There is no `.then`,
 so `await` does not mistake a subscription for a promise. Without `.catch`, nothing changes: errors
@@ -385,7 +404,7 @@ its message to cross:
 ```typescript
 await peer.send("SECRET", body, { avoid: [suspiciousNodeId] }); // also request / broadcast
 
-mesh.messages.subscribe(({ route }) => {
+mesh.subscribe(({ route }) => {
   route.path; // relays crossed, in order (verified)
   route.avoid; // nodes the sender wanted to avoid (signed: relays cannot remove the list)
   route.crossed; // the ones crossed anyway
@@ -511,7 +530,7 @@ channel of the whole node; a unique name, opened by one tab and passed to the pe
 request, reaches that tab only — and fails with `NO_HANDLER` once it is closed:
 
 ```typescript
-const session = mesh.channel(`edit:${crypto.randomUUID()}`, EditSchema);
+const session = mesh.channel(defineChannel(`edit:${crypto.randomUUID()}`, { request: EditSchema }));
 session.handle(({ body, from }) => applyEdit(from, body), { exclusive: true });
 ```
 

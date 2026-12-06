@@ -14,7 +14,12 @@ import {
   parseRelayedProfile,
 } from "./devices.js";
 import type { MeshPort } from "./port.js";
-import { MessageFeed, type MessageStream, type Report } from "./stream.js";
+import {
+  MessageFeed,
+  type MessageObserver,
+  type MessageSubscription,
+  type Report,
+} from "./stream.js";
 
 /** État d'un pair : celui de `NodeEntry`, plus `gone` une fois sorti du maillage. */
 export type PeerStatus = PeerState | "gone";
@@ -60,7 +65,8 @@ export interface Peer extends MeshNode {
    * Tout ce que ce pair m'envoie (hors requêtes, voir `Mesh.handle`). `.catch` reçoit ses messages
    * passés par un nœud à éviter (`crossed`) ; `.finally`, son départ du maillage (`gone`).
    */
-  readonly messages: MessageStream;
+  subscribe(next: (message: Message) => void): MessageSubscription;
+  subscribe(observer: MessageObserver): MessageSubscription;
   send(type: string, body?: unknown, options?: SendOptions): Promise<void>;
   request<T = unknown>(type: string, body?: unknown, options?: RequestOptions): Promise<T>;
 }
@@ -130,7 +136,6 @@ export class PeerHandle implements Peer {
   readonly state: ObservableValue<PeerStatus>;
   readonly distance: ObservableValue<number>;
   readonly messages$: MessageFeed;
-  readonly messages: MessageStream;
   userId: string;
 
   constructor(
@@ -142,13 +147,18 @@ export class PeerHandle implements Peer {
   ) {
     this.userId = userId;
     this.messages$ = new MessageFeed(directory.report);
-    this.messages = this.messages$;
     this.state = new ObservableValue<PeerStatus>(state);
     this.distance = new ObservableValue(distance);
   }
 
   get user(): User {
     return this.directory.userFor(this.userId);
+  }
+
+  subscribe(next: (message: Message) => void): MessageSubscription;
+  subscribe(observer: MessageObserver): MessageSubscription;
+  subscribe(arg: ((message: Message) => void) | MessageObserver): MessageSubscription {
+    return this.messages$.subscribe(arg);
   }
 
   update(entry: NodeEntry): void {

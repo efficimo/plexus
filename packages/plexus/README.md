@@ -35,7 +35,7 @@ const mesh = await Plexus.connect(HttpLobby.create("https://lobby.example"), {
 });
 
 mesh.peers.subscribe((peers) => console.log(peers.map((peer) => peer.nodeId)));
-mesh.messages.subscribe(({ from, type, body }) => {
+mesh.subscribe(({ from, type, body }) => {
   console.log(from.user.profile.getValue().name, type, body);
 });
 

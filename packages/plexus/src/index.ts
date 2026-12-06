@@ -1,3 +1,12 @@
+export type {
+  Channel,
+  ChannelContract,
+  ChannelDefaults,
+  ChannelSchemas,
+  MessageMethods,
+  RequestMethods,
+} from "./api/channel.js";
+export { defineChannel } from "./api/channel.js";
 export type { ConnectIdentityOptions, ConnectOptions } from "./api/connect.js";
 export type { DeviceInvite, InviteOptions } from "./api/devices.js";
 export type {
@@ -19,7 +28,7 @@ export type {
   RequestHandler,
   StorageModes,
 } from "./api/Mesh.js";
-export { Channel, Mesh, NO_HANDLER } from "./api/Mesh.js";
+export { INVALID, Mesh, NO_HANDLER } from "./api/Mesh.js";
 export type { MeshPort } from "./api/port.js";
 export type { StandardSchema } from "./api/schema.js";
 export { PlexusValidationError } from "./api/schema.js";

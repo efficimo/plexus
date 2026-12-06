@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
 import * as z from "zod/mini";
+import { defineChannel } from "../../src/api/channel.js";
 import type { Mesh } from "../../src/api/Mesh.js";
 import type { MessageError } from "../../src/api/stream.js";
 import { PlexusRemoteError } from "../../src/errors.js";
@@ -67,7 +68,8 @@ const peerOf = (mesh: Mesh, other: Mesh) =>
 const linked = (mesh: Mesh, other: Mesh) => peerOf(mesh, other)?.state.getValue() === "connected";
 const distance = (mesh: Mesh, other: Mesh) => peerOf(mesh, other)?.distance.getValue();
 
-const Chat = z.object({ text: z.string() });
+const Body = z.object({ text: z.string() });
+const Chat = defineChannel("chat", { message: Body, request: Body });
 
 describe("Erreurs de message : subscribe(…).catch(…).finally(…)", () => {
   let w: ReturnType<typeof world>;
@@ -83,8 +85,8 @@ describe("Erreurs de message : subscribe(…).catch(…).finally(…)", () => {
     const diagnostics: string[] = [];
     alice.diagnostics.errors.subscribe(({ context }) => diagnostics.push(context));
     alice
-      .channel("chat", Chat)
-      .messages.subscribe(({ body }) => received.push(body.text))
+      .channel(Chat)
+      .subscribe(({ body }) => received.push(body.text))
       .catch((error) => errors.push(error));
 
     await bob.send(alice.me.nodeId, "chat", { text: 42 });
@@ -106,7 +108,7 @@ describe("Erreurs de message : subscribe(…).catch(…).finally(…)", () => {
     w = world();
     const { alice, bob } = await w.pair();
     const seen: string[] = [];
-    const subscription = alice.channel("chat", Chat).messages.subscribe({
+    const subscription = alice.channel(Chat).subscribe({
       next: ({ body }) => seen.push(`next ${body.text}`),
       error: (error) => seen.push(`error ${error.kind}`),
       complete: () => seen.push("complete"),
@@ -129,7 +131,7 @@ describe("Erreurs de message : subscribe(…).catch(…).finally(…)", () => {
       })
       .catch((error) => errors.push(error));
     alice
-      .channel("chat", Chat)
+      .channel(Chat)
       .handle(({ body }) => body.text.toUpperCase())
       .catch((error) => errors.push(error));
 
@@ -156,13 +158,13 @@ describe("Erreurs de message : subscribe(…).catch(…).finally(…)", () => {
     const note = (where: string) => (error: MessageError) => {
       if (error.kind === "crossed") crossed.push(`${where} ${error.crossed.join(",")}`);
     };
-    c.messages.subscribe(({ type }) => delivered.push(type)).catch(note("mesh"));
-    c.channel("wary")
-      .messages.subscribe(() => undefined)
+    c.subscribe(({ type }) => delivered.push(type)).catch(note("mesh"));
+    c.channel(defineChannel<unknown>("wary"))
+      .subscribe(() => undefined)
       .catch(note("channel"));
     await waitFor(() => peerOf(c, a) !== undefined, { label: "pair a connu de c" });
     peerOf(c, a)
-      ?.messages.subscribe(() => undefined)
+      ?.subscribe(() => undefined)
       .catch(note("peer"));
 
     await a.send(c.me.nodeId, "wary", "x", { avoid: [b.me.nodeId] });
@@ -181,14 +183,14 @@ describe("Erreurs de message : subscribe(…).catch(…).finally(…)", () => {
     const mesh: MessageError[] = [];
     const channel: MessageError[] = [];
     const other: MessageError[] = [];
-    alice.messages.subscribe(() => undefined).catch((error) => mesh.push(error));
+    alice.subscribe(() => undefined).catch((error) => mesh.push(error));
     alice
-      .channel("note")
-      .messages.subscribe(() => undefined)
+      .channel(defineChannel<unknown>("note"))
+      .subscribe(() => undefined)
       .catch((e) => channel.push(e));
     alice
-      .channel("autre")
-      .messages.subscribe(() => undefined)
+      .channel(defineChannel<unknown>("autre"))
+      .subscribe(() => undefined)
       .catch((e) => other.push(e));
 
     // Deuxième copie d'un même envoi logique : abandonnée comme doublon.
@@ -212,25 +214,25 @@ describe("Erreurs de message : subscribe(…).catch(…).finally(…)", () => {
     const ended: string[] = [];
     const end = (name: string) => () => ended.push(name);
 
-    const early = alice.messages.subscribe(() => undefined).finally(end("unsubscribe"));
+    const early = alice.subscribe(() => undefined).finally(end("unsubscribe"));
     early.unsubscribe();
     early.unsubscribe();
     early.finally(end("après coup"));
 
-    alice.messages.subscribe(() => undefined).finally(end("messages"));
+    alice.subscribe(() => undefined).finally(end("messages"));
     alice
-      .channel("chat", Chat)
-      .messages.subscribe(() => undefined)
+      .channel(Chat)
+      .subscribe(() => undefined)
       .finally(end("canal"));
     alice.handle("ping", () => "pong").finally(end("handle"));
     peerOf(alice, bob)
-      ?.messages.subscribe(() => undefined)
+      ?.subscribe(() => undefined)
       .finally(end("pair"));
     assert.deepEqual(ended, ["unsubscribe", "après coup"]);
 
     await alice.close();
     assert.deepEqual(ended.slice(2).sort(), ["canal", "handle", "messages", "pair"]);
-    alice.messages.subscribe(() => undefined).finally(end("après fermeture"));
+    alice.subscribe(() => undefined).finally(end("après fermeture"));
     assert.equal(ended.at(-1), "après fermeture");
   });
 
@@ -240,7 +242,7 @@ describe("Erreurs de message : subscribe(…).catch(…).finally(…)", () => {
     const diagnostics: string[] = [];
     alice.diagnostics.errors.subscribe(({ context }) => diagnostics.push(context));
     const received: unknown[] = [];
-    alice.messages.subscribe((message) => {
+    alice.subscribe((message) => {
       received.push(message.body);
       if (message.body === 1) throw new Error("abonné en panne");
     });

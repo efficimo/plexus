@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
 import * as z from "zod/mini";
+import { defineChannel } from "../../src/api/channel.js";
 import { Mesh, NO_HANDLER } from "../../src/api/Mesh.js";
 import type { MeshPort } from "../../src/api/port.js";
 import { PlexusRemoteError, PlexusStateError } from "../../src/errors.js";
@@ -154,8 +155,8 @@ describe("Plexus.connect / Mesh", () => {
     );
 
     const received: string[] = [];
-    laptop.messages.subscribe((message) => received.push(`laptop:${message.body}`));
-    phone.messages.subscribe((message) => received.push(`phone:${message.body}`));
+    laptop.subscribe((message) => received.push(`laptop:${message.body}`));
+    phone.subscribe((message) => received.push(`phone:${message.body}`));
     const bob = alice.users.getValue().find((u) => u.userId === user.nodeId);
     assert.ok(bob);
     await alice.send(bob, "hello", "hi");
@@ -172,11 +173,9 @@ describe("Plexus.connect / Mesh", () => {
     const fromBob: unknown[] = [];
     const peer = peerOf(alice, bob);
     assert.ok(peer);
-    peer.messages.subscribe((message) => fromBob.push(message.body));
+    peer.subscribe((message) => fromBob.push(message.body));
     const all = new Promise<{ from: string; type: string }>((resolve) => {
-      alice.messages.subscribe((message) =>
-        resolve({ from: message.from.nodeId, type: message.type }),
-      );
+      alice.subscribe((message) => resolve({ from: message.from.nodeId, type: message.type }));
     });
     await peerOf(bob, alice)?.send("ping", { n: 1 });
     assert.deepEqual(await all, { from: bob.me.nodeId, type: "ping" });
@@ -242,16 +241,17 @@ describe("Plexus.connect / Mesh", () => {
     const bob = await w.connect("bob");
     await waitFor(() => connected(alice, bob) && connected(bob, alice), { label: "lien direct" });
 
-    const Chat = z.object({ text: z.string() });
-    const chat = alice.channel("chat", Chat);
+    const Body = z.object({ text: z.string() });
+    const Chat = defineChannel("chat", { message: Body, request: Body });
+    const chat = alice.channel(Chat);
     const received: string[] = [];
-    chat.messages.subscribe(({ body }) => received.push(body.text));
+    chat.subscribe(({ body }) => received.push(body.text));
     const errors: string[] = [];
     alice.diagnostics.errors.subscribe(({ context }) => errors.push(context));
 
     await bob.send(alice.me.nodeId, "chat", { text: 42 });
     await bob.send(alice.me.nodeId, "other", { text: "ignored" });
-    await bob.channel("chat", Chat).send(alice.me.nodeId, { text: "salut" });
+    await bob.channel(Chat).send(alice.me.nodeId, { text: "salut" });
     await waitFor(() => received.length === 1 && errors.length === 1, { label: "tri du canal" });
     assert.deepEqual(received, ["salut"]);
     assert.deepEqual(errors, ["channel chat"]);
@@ -292,7 +292,7 @@ describe("Plexus.connect / Mesh", () => {
     );
 
     const received: unknown[] = [];
-    alice.messages.subscribe(({ body }) => received.push(body));
+    alice.subscribe(({ body }) => received.push(body));
     const duplicates: string[] = [];
     alice.diagnostics.dropped.subscribe(({ reason }) => duplicates.push(reason));
 
@@ -371,7 +371,7 @@ describe("Plexus.connect / Mesh", () => {
     bob.handle<number, number>("double", ({ body }) => body * 2);
     assert.equal(await alice.request(bob.me.nodeId, "double", 21), 42);
     const received = new Promise<unknown>((resolve) => {
-      alice.messages.subscribe((message) => resolve(message.body));
+      alice.subscribe((message) => resolve(message.body));
     });
     await bob.send(alice.me.nodeId, "hello", "alice");
     assert.equal(await received, "alice");
