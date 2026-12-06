@@ -3,7 +3,7 @@ import { PlexusStateError } from "../errors.js";
 import type { PlexusIdentity } from "../identity/PlexusIdentity.js";
 import type { IdentityStoreMode } from "../identity/stores/detect.js";
 import type { ReadonlyObservable, ReadonlyObservableValue } from "../observable.js";
-import type { Plexus } from "../Plexus.js";
+import { Plexus } from "../Plexus.js";
 import type { Capacity, DropReason, MessageRoute, PlexusEnvelope, Stamps } from "../types.js";
 import { KeyHolder, RESERVED_PREFIX } from "./devices.js";
 import {
@@ -15,6 +15,7 @@ import {
   type SendOptions,
   type User,
 } from "./handles.js";
+import type { MeshPort } from "./port.js";
 import { type StandardSchema, validate } from "./schema.js";
 
 /** Traite une requête : la valeur retournée répond, une exception fait échouer la requête. */
@@ -65,8 +66,8 @@ function errorPayload(error: unknown): { error: string } {
 
 /**
  * Le maillage vu par l'application : qui est là (`peers`, `users`, `me`), ce qui arrive
- * (`messages`), et de quoi écrire (`broadcast`, `handle`, `peer.send`…). Façade sur un `Plexus`,
- * accessible par `plexus` pour tout ce qu'elle ne couvre pas.
+ * (`messages`), et de quoi écrire (`broadcast`, `handle`, `peer.send`…). Façade sur un nœud
+ * (`port`) : un `Plexus`, accessible par `plexus` pour tout ce qu'elle ne couvre pas.
  */
 export class Mesh {
   readonly peers: ReadonlyObservableValue<Peer[]>;
@@ -85,32 +86,33 @@ export class Mesh {
   private readonly keyHolder?: KeyHolder;
 
   constructor(
-    readonly plexus: Plexus,
+    /** Le nœud sous la façade : routes détaillées (`nodes`), requêtes et réponses brutes… */
+    readonly port: MeshPort,
     options: MeshOptions = {},
   ) {
     this.avoid = options.avoid ?? [];
     this.storage = options.storage ?? { user: "provided", node: "provided" };
-    this.keyHolder = options.userIdentity && new KeyHolder(options.userIdentity, plexus);
-    this.directory = new Directory(plexus, { avoid: this.avoid }, this.keyHolder);
+    this.keyHolder = options.userIdentity && new KeyHolder(options.userIdentity, port);
+    this.directory = new Directory(port, { avoid: this.avoid }, this.keyHolder);
     this.peers = this.directory.peers$;
     this.users = this.directory.users$;
     this.me = this.directory.me;
     this.messages = this.messages$;
     this.diagnostics = {
       errors: this.errors$,
-      dropped: plexus.onMessageDropped,
-      routeViolations: plexus.onRouteViolation,
-      capacity: plexus.capacity,
+      dropped: port.onMessageDropped,
+      routeViolations: port.onRouteViolation,
+      capacity: port.capacity,
     };
     this.subscriptions = [
-      plexus.onError.subscribe((error) => this.errors$.next(error)),
-      plexus.onMessageReceived.subscribe(({ stamps, body, user, route }) => {
+      port.onError.subscribe((error) => this.errors$.next(error)),
+      port.onMessageReceived.subscribe(({ stamps, body, user, route }) => {
         const from = this.directory.peerFor(stamps.from, user?.userId, route.path.length + 1);
         const message = { from, type: stamps.type, body, route };
         from.messages$.next(message);
         this.messages$.next(message);
       }),
-      plexus.onRequest.subscribe(({ stamps, body, user, route, reply, fail }) => {
+      port.onRequest.subscribe(({ stamps, body, user, route, reply, fail }) => {
         if (stamps.type.startsWith(RESERVED_PREFIX)) {
           // Requêtes d'appareils : traitées ici, jamais par l'application.
           const handled = this.keyHolder?.handle(stamps.type, stamps.from, user?.userId, body);
@@ -134,9 +136,17 @@ export class Mesh {
     ];
   }
 
+  /** Le `Plexus` sous la façade ; `PlexusStateError` si le nœud n'en est pas un. */
+  get plexus(): Plexus {
+    if (!(this.port instanceof Plexus)) {
+      throw new PlexusStateError("This mesh is not backed by a local Plexus node");
+    }
+    return this.port;
+  }
+
   /** Diffuse à tout le maillage, en clair. Retourne le nombre de pairs directs atteints. */
   broadcast(type: string, body?: unknown, options: SendOptions = {}): Promise<number> {
-    return this.plexus.broadcast({
+    return this.port.broadcast({
       type,
       body,
       avoid: options.avoid ?? this.avoid,
@@ -147,7 +157,7 @@ export class Mesh {
   /** Envoie à un pair, à tous les nœuds d'un utilisateur, ou à un `nodeId`. */
   send(to: Recipient, type: string, body?: unknown, options?: SendOptions): Promise<void> {
     if (typeof to !== "string") return to.send(type, body, options);
-    return this.plexus.send({
+    return this.port.send({
       to,
       type,
       body,
@@ -164,7 +174,7 @@ export class Mesh {
     options: RequestOptions = {},
   ): Promise<T> {
     if (typeof to !== "string") return to.request<T>(type, body, options);
-    return this.plexus.request<T>({
+    return this.port.request<T>({
       to,
       type,
       body,
@@ -207,7 +217,7 @@ export class Mesh {
   async close(): Promise<void> {
     for (const subscription of this.subscriptions) subscription.unsubscribe();
     this.handlers.clear();
-    await this.plexus.leave();
+    await this.port.leave();
     this.directory.dispose();
   }
 

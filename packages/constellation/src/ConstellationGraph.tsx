@@ -11,7 +11,7 @@ export function ConstellationGraph({ mesh, className }: ConstellationGraphProps)
   const capacity = useCapacity(mesh);
   const profile = useObservableValue(mesh.me.user.profile);
   // Le relais d'un nœud joint indirectement : détail de routage, lu sur le `Plexus` sous-jacent.
-  const routes = useObservableValue(mesh.plexus.nodes);
+  const routes = useObservableValue(mesh.port.nodes);
   const viaLabel = (nodeId: string): string | undefined => {
     const via = routes[nodeId]?.via;
     if (!via) return undefined;

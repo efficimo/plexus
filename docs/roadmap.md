@@ -6,16 +6,15 @@ notes de conception sont gardées ici ; le code viendra avec chaque fonctionnali
 
 ## Gateway par navigateur (`GatewayManager`)
 
-Voir aussi « Plusieurs onglets » dans [la proposition d'API](./api-proposal.md).
+Conception retenue : « Plusieurs onglets » dans [la proposition d'API](./api-proposal.md).
+L'élection par `ANNOUNCE`, horodatage et `GATEWAY_HEARTBEAT` envisagée ici est remplacée par un
+verrou Web Locks, que le navigateur libère seul à la fermeture ou au plantage de l'onglet.
 
-- Rôles d'onglet : `gateway`, `satellite`, `pending` ; échanges par `BroadcastChannel`.
-- À l'ouverture, diffuser `ANNOUNCE { tabId, timestamp }`.
-- Élection : le plus ancien `timestamp` l'emporte, départage par `tabId` lexicographique.
-- Le gateway diffuse un `GATEWAY_HEARTBEAT` périodique ; un satellite qui n'en reçoit plus au-delà
-  d'un délai relance l'élection.
-- Passation propre : `GATEWAY_CLOSING` avec un instantané de la table de routage ; passation
-  préventive sur `visibilitychange=hidden`.
-- Au redémarrage, recharger l'instantané (`localStorage`) pour pré-alimenter la table.
+- Rôles d'onglet : `gateway`, `satellite` ; échanges par `BroadcastChannel`.
+- Passation : le nouveau gateway rouvre le nœud avec la même clé ; passation préventive sur
+  `visibilitychange=hidden`, en option.
+- Piste : garder un instantané de la table de routage (`localStorage`) pour pré-alimenter celle
+  du nouveau gateway.
 
 ## Topologie des liens directs (`TopologyController`)
 

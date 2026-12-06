@@ -405,7 +405,7 @@ function MeshStatus({ mesh }) {
 ### Advanced: the `Plexus` node
 
 `Plexus.connect` is a façade over a `Plexus` node, reachable as `mesh.plexus` for everything it
-does not cover. A node can also be built by hand — keys loaded by the application, its own
+does not cover (`mesh.port` gives the subset the façade itself uses, `MeshPort`). A node can also be built by hand — keys loaded by the application, its own
 stores, raw streams (`nodes`, `users`, `onPeerConnected`, `onMessageReceived`, `onRequest`…):
 
 ```typescript

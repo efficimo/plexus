@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
 import * as z from "zod/mini";
 import { Mesh, NO_HANDLER } from "../../src/api/Mesh.js";
+import type { MeshPort } from "../../src/api/port.js";
 import { PlexusRemoteError, PlexusStateError } from "../../src/errors.js";
 import { PlexusIdentity } from "../../src/identity/PlexusIdentity.js";
 import { createPlexusUser } from "../../src/identity/user.js";
@@ -9,6 +10,45 @@ import { MemoryLobby } from "../../src/lobby/MemoryLobby.js";
 import { Plexus } from "../../src/Plexus.js";
 import { MemoryNetwork, MemoryTransport } from "../../src/transport/MemoryTransport.js";
 import { waitFor } from "../helpers.js";
+
+/** Un `MeshPort` qui n'est pas un `Plexus` : ce que verra un onglet passant par un autre. */
+function forward(plexus: Plexus): MeshPort {
+  return {
+    get nodeId() {
+      return plexus.nodeId;
+    },
+    get userId() {
+      return plexus.userId;
+    },
+    get user() {
+      return plexus.user;
+    },
+    nodes: plexus.nodes,
+    users: plexus.users,
+    capacity: plexus.capacity,
+    onMessageReceived: plexus.onMessageReceived,
+    onRequest: plexus.onRequest,
+    onResponse: plexus.onResponse,
+    onRouteViolation: plexus.onRouteViolation,
+    onMessageDropped: plexus.onMessageDropped,
+    onError: plexus.onError,
+    updateProfile: (profile) => plexus.updateProfile(profile),
+    send: (options) => plexus.send(options),
+    broadcast: (options) => plexus.broadcast(options),
+    request: <T>(options: Parameters<Plexus["request"]>[0]) => plexus.request<T>(options),
+    join: () => plexus.join(),
+    leave: () => plexus.leave(),
+  };
+}
+
+const TIMING = {
+  connectTimeoutMs: 500,
+  retryDelayMs: 100,
+  requestTimeoutMs: 500,
+  routeAdvertIntervalMs: 100,
+  // Large : sous charge, une route peut mettre plus de 300 ms à apparaître.
+  pendingTtlMs: 2_000,
+};
 
 function world() {
   const lobby = MemoryLobby.create({
@@ -26,15 +66,24 @@ function world() {
         profile: { name },
         identity: { store: "memory", node, user },
         transport: new MemoryTransport(network, node.nodeId),
-        timing: {
-          connectTimeoutMs: 500,
-          retryDelayMs: 100,
-          requestTimeoutMs: 500,
-          routeAdvertIntervalMs: 100,
-          // Large : sous charge, une route peut mettre plus de 300 ms à apparaître.
-          pendingTtlMs: 2_000,
-        },
+        timing: TIMING,
       });
+      meshes.push(mesh);
+      return mesh;
+    },
+    /** Nœud monté à la main, la façade ne le voyant que par un `MeshPort`. */
+    async connectThroughPort(name: string): Promise<Mesh> {
+      const node = await PlexusIdentity.generate();
+      const user = await PlexusIdentity.generate({ exportable: true });
+      const plexus = new Plexus({
+        identity: node,
+        user: await createPlexusUser(user, node, { name }),
+        lobby,
+        transport: new MemoryTransport(network, node.nodeId),
+        ...TIMING,
+      });
+      const mesh = new Mesh(forward(plexus), { userIdentity: user });
+      await plexus.join();
       meshes.push(mesh);
       return mesh;
     },
@@ -292,5 +341,28 @@ describe("Plexus.connect / Mesh", () => {
     assert.equal(await alice.request(target, "whoami"), "phone");
 
     await assert.rejects(alice.request(target, "nobody"), AggregateError);
+  });
+
+  it("fonctionne sur un nœud vu seulement par son MeshPort", async () => {
+    w = world();
+    const alice = await w.connect("alice");
+    const bob = await w.connectThroughPort("bob");
+    await waitFor(() => connected(alice, bob) && connected(bob, alice), { label: "lien direct" });
+
+    assert.throws(() => bob.plexus, PlexusStateError);
+    assert.equal(alice.plexus, alice.port);
+
+    bob.handle<number, number>("double", ({ body }) => body * 2);
+    assert.equal(await alice.request(bob.me.nodeId, "double", 21), 42);
+    const received = new Promise<unknown>((resolve) => {
+      alice.messages.subscribe((message) => resolve(message.body));
+    });
+    await bob.send(alice.me.nodeId, "hello", "alice");
+    assert.equal(await received, "alice");
+
+    await bob.me.user.setProfile({ name: "Robert" });
+    await waitFor(() => peerOf(alice, bob)?.user.profile.getValue().name === "Robert", {
+      label: "profil propagé",
+    });
   });
 });

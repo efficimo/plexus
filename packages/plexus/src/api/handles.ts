@@ -3,7 +3,6 @@ import { PlexusStateError } from "../errors.js";
 import { exportIdentityBackup, type IdentityBackup } from "../identity/backup.js";
 import type { UserMetadata } from "../identity/user.js";
 import type { ReadonlyObservable, ReadonlyObservableValue } from "../observable.js";
-import type { Plexus } from "../Plexus.js";
 import type { MessageRoute, NodeEntry, PeerState, UserEntry } from "../types.js";
 import {
   type DeviceInvite,
@@ -13,6 +12,7 @@ import {
   parseRelayedInvite,
   parseRelayedProfile,
 } from "./devices.js";
+import type { MeshPort } from "./port.js";
 
 /** État d'un pair : celui de `NodeEntry`, plus `gone` une fois sorti du maillage. */
 export type PeerStatus = PeerState | "gone";
@@ -146,7 +146,7 @@ export class PeerHandle implements Peer {
   }
 
   send(type: string, body?: unknown, options: SendOptions = {}): Promise<void> {
-    return this.directory.plexus.send({
+    return this.directory.port.send({
       to: this.nodeId,
       type,
       body,
@@ -156,7 +156,7 @@ export class PeerHandle implements Peer {
   }
 
   request<T = unknown>(type: string, body?: unknown, options: RequestOptions = {}): Promise<T> {
-    return this.directory.plexus.request<T>({
+    return this.directory.port.request<T>({
       to: this.nodeId,
       type,
       body,
@@ -202,7 +202,7 @@ export class MyUserHandle extends UserHandle implements MyUser {
   constructor(
     userId: string,
     metadata: UserMetadata,
-    private readonly plexus: Plexus,
+    private readonly port: MeshPort,
     private readonly keyHolder?: KeyHolder,
   ) {
     super(userId, metadata);
@@ -218,8 +218,8 @@ export class MyUserHandle extends UserHandle implements MyUser {
       ? await this.keyHolder.setProfile(metadata)
       : await parseRelayedProfile(await this.relay(DeviceRequest.profile, { metadata }));
     // Relayé : le profil arrive aussi par le maillage, mais on l'adopte sans attendre.
-    if (!this.keyHolder && profile.issuedAt > this.plexus.user.profile.issuedAt) {
-      await this.plexus.updateProfile(profile);
+    if (!this.keyHolder && profile.issuedAt > this.port.user.profile.issuedAt) {
+      await this.port.updateProfile(profile);
     }
     setIfChanged(this.profile$, profile.metadata);
   }
@@ -266,15 +266,15 @@ export class Directory {
   private readonly subscriptions: SubscriptionInterface[];
 
   constructor(
-    readonly plexus: Plexus,
+    readonly port: MeshPort,
     readonly defaults: HandleDefaults,
     keyHolder?: KeyHolder,
   ) {
-    this.myUser = new MyUserHandle(plexus.userId, plexus.user.profile.metadata, plexus, keyHolder);
-    this.me = { nodeId: plexus.nodeId, user: this.myUser };
+    this.myUser = new MyUserHandle(port.userId, port.user.profile.metadata, port, keyHolder);
+    this.me = { nodeId: port.nodeId, user: this.myUser };
     this.subscriptions = [
-      plexus.nodes.subscribe(() => this.reconcile()),
-      plexus.users.subscribe(() => this.reconcile()),
+      port.nodes.subscribe(() => this.reconcile()),
+      port.users.subscribe(() => this.reconcile()),
     ];
   }
 
@@ -309,7 +309,7 @@ export class Directory {
   }
 
   private reconcile(): void {
-    const entries = this.plexus.nodes.getValue();
+    const entries = this.port.nodes.getValue();
     for (const [nodeId, handle] of this.peerHandles) {
       if (entries[nodeId]) continue;
       setIfChanged(handle.state, "gone");
@@ -323,11 +323,11 @@ export class Directory {
     }
     if (!sameIds(this.peers$.getValue(), peers)) this.peers$.next(peers);
 
-    const known: Record<string, UserEntry> = this.plexus.users.getValue();
+    const known: Record<string, UserEntry> = this.port.users.getValue();
     const nodesOf = (entry?: UserEntry): Peer[] =>
       (entry?.nodeIds ?? []).flatMap((id) => this.peerHandles.get(id) ?? []);
     // Le profil de mon utilisateur : le plus récent adopté par ce nœud.
-    this.myUser.update(this.plexus.user.profile.metadata, nodesOf(known[this.myUser.userId]));
+    this.myUser.update(this.port.user.profile.metadata, nodesOf(known[this.myUser.userId]));
     const users: UserHandle[] = [this.myUser];
     for (const entry of Object.values(known).sort((a, b) => a.userId.localeCompare(b.userId))) {
       if (entry.userId === this.myUser.userId) continue;

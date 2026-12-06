@@ -18,7 +18,6 @@ import {
   type UserProfile,
   UserVerifier,
 } from "../identity/user.js";
-import type { Plexus } from "../Plexus.js";
 import {
   DeviceDelegationSchema,
   PlexusUserSchema,
@@ -26,6 +25,7 @@ import {
   UserMetadataSchema,
   UserProfileSchema,
 } from "../wire.js";
+import type { MeshPort } from "./port.js";
 
 /**
  * Requêtes internes entre nœuds d'un même utilisateur (ou vers l'invitant). Le préfixe `plexus:`
@@ -133,7 +133,7 @@ export class KeyHolder {
 
   constructor(
     readonly identity: PlexusIdentity,
-    private readonly plexus: Plexus,
+    private readonly port: MeshPort,
   ) {}
 
   createInvite(options: InviteOptions = {}): DeviceInvite {
@@ -144,8 +144,8 @@ export class KeyHolder {
     this.invites.set(inviteSecret, { expiresAt, options });
     const token = encodeInvite({
       v: 1,
-      nodeId: this.plexus.nodeId,
-      userId: this.plexus.userId,
+      nodeId: this.port.nodeId,
+      userId: this.port.userId,
       secret: inviteSecret,
       expiresAt,
     });
@@ -154,7 +154,7 @@ export class KeyHolder {
 
   async setProfile(metadata: UserMetadata): Promise<UserProfile> {
     const profile = await signProfile(this.identity, metadata);
-    await this.plexus.updateProfile(profile);
+    await this.port.updateProfile(profile);
     this.profiles.next(profile);
     return profile;
   }
@@ -192,7 +192,7 @@ export class KeyHolder {
       throw new PlexusInviteError("Unknown, used or expired invite");
     }
     if (invite.options.confirm) {
-      const code = await inviteCode(this.plexus.nodeId, from, request.secret);
+      const code = await inviteCode(this.port.nodeId, from, request.secret);
       if (!(await invite.options.confirm({ code, nodeId: from }))) {
         throw new PlexusInviteError("Invite declined");
       }
@@ -228,7 +228,7 @@ export class KeyHolder {
   private async userFor(nodeId: string): Promise<PlexusUser> {
     return {
       certificate: await certifyNode(this.identity, nodeId),
-      profile: this.plexus.user.profile,
+      profile: this.port.user.profile,
     };
   }
 
@@ -280,17 +280,17 @@ export interface Enrollment {
  * maillage, et reçoit certificat de nœud et délégation pour sa clé d'appareil.
  */
 export async function redeemInvite(
-  plexus: Plexus,
+  port: MeshPort,
   token: string,
   device: PlexusIdentity,
   options: { timeoutMs: number; onCode?: (code: string) => void },
 ): Promise<Enrollment> {
   const invite = decodeInvite(token);
   if (invite.expiresAt < Date.now()) throw new PlexusInviteError("Expired invite");
-  options.onCode?.(await inviteCode(invite.nodeId, plexus.nodeId, invite.secret));
+  options.onCode?.(await inviteCode(invite.nodeId, port.nodeId, invite.secret));
   let response: unknown;
   try {
-    response = await plexus.request({
+    response = await port.request({
       to: invite.nodeId,
       type: DeviceRequest.invite,
       body: { secret: invite.secret, devicePublicKey: device.publicKey },
@@ -299,7 +299,7 @@ export async function redeemInvite(
   } catch (error) {
     throw new PlexusInviteError(`Invite refused: ${remoteMessage(error)}`, { cause: error });
   }
-  const enrolled = await checkEnrollment(response, plexus.nodeId, invite.userId);
+  const enrolled = await checkEnrollment(response, port.nodeId, invite.userId);
   const delegation = await verifyDelegation(enrolled.delegation, enrolled.user.certificate);
   if (
     !delegation ||
@@ -316,17 +316,17 @@ export async function redeemInvite(
  * qui détient la clé, sur présentation de la délégation de l'appareil.
  */
 export async function certifyByDelegation(
-  plexus: Plexus,
+  port: MeshPort,
   delegation: DeviceDelegation,
   device: PlexusIdentity,
   options: { timeoutMs: number },
 ): Promise<PlexusUser> {
-  const proof = await signDeviceProof(device, delegation, plexus.nodeId);
+  const proof = await signDeviceProof(device, delegation, port.nodeId);
   const response = await askUserNodes(
-    plexus,
+    port,
     delegation.userId,
     (to) =>
-      plexus.request({
+      port.request({
         to,
         type: DeviceRequest.certify,
         body: { delegation, proof },
@@ -334,7 +334,7 @@ export async function certifyByDelegation(
       }),
     options.timeoutMs,
   );
-  return (await checkEnrollment(response, plexus.nodeId, delegation.userId)).user;
+  return (await checkEnrollment(response, port.nodeId, delegation.userId)).user;
 }
 
 async function checkEnrollment(
@@ -358,7 +358,7 @@ async function checkEnrollment(
  * favorable : ceux qui n'ont pas la clé refusent, celui qui l'a peut n'arriver qu'ensuite.
  */
 function askUserNodes(
-  plexus: Plexus,
+  port: MeshPort,
   userId: string,
   ask: (nodeId: string) => Promise<unknown>,
   timeoutMs: number,
@@ -381,7 +381,7 @@ function askUserNodes(
         reject(new PlexusInviteError(`No device holding the user key certified this node: ${why}`)),
       );
     }, timeoutMs);
-    subscription = plexus.users.subscribe((users) => {
+    subscription = port.users.subscribe((users) => {
       for (const nodeId of users[userId]?.nodeIds ?? []) {
         if (asked.has(nodeId)) continue;
         asked.add(nodeId);

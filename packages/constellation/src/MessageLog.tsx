@@ -39,8 +39,8 @@ export function MessageLog({ mesh, maxEntries = 50, className }: MessageLogProps
         }),
       ),
       // Requêtes et réponses : flux bas niveau du `Plexus`, la façade les traite par `handle`.
-      mesh.plexus.onRequest.subscribe(({ stamps, user }) => fromStamps("request", stamps, user)),
-      mesh.plexus.onResponse.subscribe(({ stamps }) => fromStamps("response", stamps)),
+      mesh.port.onRequest.subscribe(({ stamps, user }) => fromStamps("request", stamps, user)),
+      mesh.port.onResponse.subscribe(({ stamps }) => fromStamps("response", stamps)),
     ];
     return () => {
       for (const subscription of subscriptions) subscription.unsubscribe();
