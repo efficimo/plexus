@@ -114,7 +114,16 @@ export class UserVerifier {
     const parsed = PlexusUserSchema.safeParse(user);
     if (!parsed.success) return false;
     const { certificate, profile } = parsed.data;
-    const key = `${nodeId}|${certificate.signature}|${profile.signature}`;
+    // La clé couvre tout ce qui est signé : un utilisateur modifié qui garde ses signatures (un
+    // nom changé par un relais, par exemple) n'est pas tenu pour valide parce que l'original l'était.
+    const text = new TextDecoder();
+    const key = [
+      nodeId,
+      certificate.signature,
+      text.decode(certificateBytes(certificate)),
+      profile.signature,
+      text.decode(profileBytes(profile)),
+    ].join("|");
     const cached = this.cache.get(key);
     if (cached !== undefined) return cached;
     const valid = await this.check(parsed.data, nodeId);
