@@ -69,6 +69,10 @@ import {
 const BROADCAST = "broadcast";
 /** Regroupement des annonces de route incrémentales envoyées aux voisins. */
 const ROUTE_FLUSH_DELAY_MS = 50;
+/** Plafond des tables tenues par nœud vu dans le lobby (présences vérifiées, relances). */
+const MAX_KNOWN_NODES = 10_000;
+/** Une présence vérifiée est retenue le temps de ce nombre d'annonces. */
+const PRESENCE_MEMORY_ANNOUNCES = 3;
 
 /** Trame de contrôle du routage, échangée seulement entre voisins directs. */
 type ControlFrame = z.infer<typeof ControlFrameSchema>;
@@ -222,10 +226,14 @@ export class Plexus {
 
   private readonly peers = new Map<string, Peer>();
   private readonly connecting = new Map<string, PendingConnection>();
-  private readonly retryAfter = new Map<string, number>();
+  /** Nœuds à ne pas relancer avant l'échéance (connexion échouée). */
+  private readonly retryAfter = new ExpiringMap<true>({ maxEntries: MAX_KNOWN_NODES });
   private readonly pendingRequests = new Map<string, PendingRequest>();
-  /** Dernière signature de présence vérifiée par nœud, pour ne pas revérifier à chaque tour. */
-  private readonly verifiedPresence = new Map<string, string>();
+  /**
+   * Dernière signature de présence vérifiée par nœud, pour ne pas revérifier à chaque tour.
+   * Oubliée après quelques annonces : un nœud parti ne la renouvelle plus.
+   */
+  private readonly verifiedPresence = new ExpiringMap<string>({ maxEntries: MAX_KNOWN_NODES });
   private readonly router: Router;
   private readonly userVerifier = new UserVerifier();
   private readonly adverts = new AdvertVerifier(this.userVerifier);
@@ -551,7 +559,13 @@ export class Plexus {
       (await PlexusIdentity.nodeIdOf(entry.publicKey).catch(() => null)) === entry.nodeId &&
       (await this.userVerifier.verify(entry.user, entry.nodeId)) &&
       (await PlexusIdentity.verify(entry.publicKey, presenceBytes(entry), entry.signature));
-    if (valid) this.verifiedPresence.set(entry.nodeId, entry.signature);
+    if (valid) {
+      this.verifiedPresence.set(
+        entry.nodeId,
+        entry.signature,
+        Date.now() + PRESENCE_MEMORY_ANNOUNCES * this.config.announceIntervalMs,
+      );
+    }
     return valid;
   }
 
@@ -559,7 +573,6 @@ export class Plexus {
   private async discover(): Promise<void> {
     if (!this.joined) return;
     const entries: unknown[] = await this.lobby.list();
-    const now = Date.now();
     for (const raw of entries) {
       // Le lobby n'est pas de confiance : une entrée mal formée est ignorée.
       const parsed = PresenceEntrySchema.safeParse(raw);
@@ -573,7 +586,7 @@ export class Plexus {
       if (this.freeSlots() === 0) return;
       if (this.peers.has(id) || this.connecting.has(id)) continue;
       if (!(this.nodeId < id) || entry.freeSlots <= 0) continue;
-      if ((this.retryAfter.get(id) ?? 0) > now) continue;
+      if (this.retryAfter.has(id)) continue;
       if (!(await this.accepts(candidateOf(id, entry.publicKey, entry.user)))) continue;
       // L'application a pu répondre de façon asynchrone : l'état a pu changer entre-temps.
       if (this.peers.has(id) || this.connecting.has(id) || this.freeSlots() === 0) continue;
@@ -753,7 +766,7 @@ export class Plexus {
 
   private failConnection(nodeId: string, sessionId: string, error: unknown): void {
     if (this.connecting.get(nodeId)?.sessionId !== sessionId) return;
-    this.retryAfter.set(nodeId, Date.now() + this.config.retryDelayMs);
+    this.retryAfter.set(nodeId, true, Date.now() + this.config.retryDelayMs);
     this.abortConnection(nodeId, error instanceof Error ? error.message : String(error));
   }
 

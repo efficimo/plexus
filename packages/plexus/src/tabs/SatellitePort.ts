@@ -1,6 +1,6 @@
 import { Observable, ObservableValue } from "@efficimo/observable";
 import type { MeshPort } from "../api/port.js";
-import { PlexusStateError } from "../errors.js";
+import { PlexusStateError, PlexusTimeoutError } from "../errors.js";
 import type { PlexusUser } from "../identity/user.js";
 import type { Plexus } from "../Plexus.js";
 import type { Capacity, NodeEntry, UserEntry } from "../types.js";
@@ -31,6 +31,14 @@ type Events = {
 const HELLO_INTERVAL_MS = 200;
 
 /**
+ * Filet de sécurité : au-delà, une opération relayée au gateway échoue chez l'appelant, au lieu
+ * d'attendre le départ de l'onglet. Large devant ce que le gateway peut mettre à répondre (envoi
+ * en attente de route, file de l'émetteur) ; une requête y ajoute son propre délai.
+ */
+const OPERATION_TIMEOUT_MS = 120_000;
+const REQUEST_MARGIN_MS = 30_000;
+
+/**
  * Le nœud d'un onglet satellite : celui du gateway, vu par le canal des onglets. L'état arrive
  * par instantané puis par changements ; les envois partent par le gateway.
  */
@@ -55,7 +63,11 @@ export class SatellitePort implements MeshPort {
   private readonly handlers = new Map<string, boolean>();
   private readonly pending = new Map<
     string,
-    { resolve(value: unknown): void; reject(error: Error): void }
+    {
+      resolve(value: unknown): void;
+      reject(error: Error): void;
+      timer: ReturnType<typeof setTimeout>;
+    }
   >();
   private closed = false;
 
@@ -74,6 +86,8 @@ export class SatellitePort implements MeshPort {
       startedAt: number;
       timeoutMs: number;
       onLost(): void;
+      /** Délai d'une opération relayée au gateway (défaut : 2 minutes). */
+      operationTimeoutMs?: number;
     },
   ): Promise<SatellitePort> {
     const { namespace, tabId } = options;
@@ -95,7 +109,13 @@ export class SatellitePort implements MeshPort {
         });
         hello();
       });
-      const port = new SatellitePort(channel, tabId, snapshot, options.onLost);
+      const port = new SatellitePort(
+        channel,
+        tabId,
+        snapshot,
+        options.onLost,
+        options.operationTimeoutMs ?? OPERATION_TIMEOUT_MS,
+      );
       // Obtenir le verrou de l'onglet du gateway, c'est le savoir fermé.
       environment
         .lock(`${namespace}-tab-${snapshot.tabId}`, { signal: port.watch.signal }, () =>
@@ -114,6 +134,7 @@ export class SatellitePort implements MeshPort {
     private readonly tabId: string,
     snapshot: NodeSnapshot,
     private readonly onLost: () => void,
+    private readonly operationTimeoutMs: number,
   ) {
     this.currentUser = snapshot.user;
     this.nodes = new ObservableValue(snapshot.nodes);
@@ -178,6 +199,7 @@ export class SatellitePort implements MeshPort {
     this.channel.close();
     for (const [id, pending] of this.pending) {
       this.pending.delete(id);
+      clearTimeout(pending.timer);
       pending.reject(new PlexusStateError(reason));
     }
   }
@@ -201,10 +223,20 @@ export class SatellitePort implements MeshPort {
   private run(op: Operation, args: unknown): Promise<unknown> {
     if (this.closed) return Promise.reject(new PlexusStateError("The tab has left the mesh"));
     const id = crypto.randomUUID();
+    const requestTimeout = op === "request" ? (args as { timeout?: number }).timeout : undefined;
+    const timeoutMs =
+      requestTimeout === undefined
+        ? this.operationTimeoutMs
+        : Math.max(this.operationTimeoutMs, requestTimeout + REQUEST_MARGIN_MS);
     return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject });
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        reject(new PlexusTimeoutError(id, timeoutMs));
+      }, timeoutMs);
+      this.pending.set(id, { resolve, reject, timer });
       if (!this.post({ kind: "op", from: this.tabId, id, op, args })) {
         this.pending.delete(id);
+        clearTimeout(timer);
         reject(new PlexusStateError("The message could not be passed to the gateway tab"));
       }
     });
@@ -256,6 +288,7 @@ export class SatellitePort implements MeshPort {
         const pending = this.pending.get(frame.id);
         if (!pending) return;
         this.pending.delete(frame.id);
+        clearTimeout(pending.timer);
         if (frame.ok) pending.resolve(frame.value);
         else pending.reject(fromWireError(frame.error));
         return;

@@ -122,6 +122,18 @@ describe("Plexus (lobby et transport en mémoire)", () => {
     assert.equal(a.capacity.getValue().freeSlots, 8);
   });
 
+  it("la présence vérifiée d'un nœud parti est oubliée après quelques annonces", async () => {
+    const a = await mesh.create("a");
+    const b = await mesh.create("b");
+    const { verifiedPresence } = a as unknown as { verifiedPresence: { has(id: string): boolean } };
+    await a.join();
+    await b.join();
+    await waitFor(() => verifiedPresence.has(b.nodeId), { label: "présence de b vérifiée" });
+    await b.leave();
+    // Trois annonces (50 ms chacune dans ce lobby), puis l'entrée n'est plus retenue.
+    await waitFor(() => !verifiedPresence.has(b.nodeId), { label: "présence de b oubliée" });
+  });
+
   it("un nœud plein refuse les offres ; l'initiateur réessaie plus tard", async () => {
     const full = await mesh.create("full", { maxDirect: 1 });
     const a = await mesh.create("a");
