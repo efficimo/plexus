@@ -209,10 +209,14 @@ describe("Surcharge par pair : dans le maillage", () => {
       pendingTtlMs: 3_000,
     });
     await Promise.all([a.join(), b.join(), c.join()]);
-    await waitFor(() => routeTo(a, c)?.state === "routed" && routeTo(a, c)?.distance === 2, {
-      label: "route A → C par B",
-      timeoutMs: 10_000,
-    });
+    // Dans les deux sens : C doit connaître l'utilisateur de A pour lui répondre sa surcharge.
+    await waitFor(
+      () =>
+        routeTo(a, c)?.state === "routed" &&
+        routeTo(a, c)?.distance === 2 &&
+        routeTo(c, a)?.state === "routed",
+      { label: "routes A ⇄ C par B", timeoutMs: 10_000 },
+    );
     assert.equal(internals(a).router.get(cId)?.advert.limits?.perOrigin.messages, 10);
 
     const { drops, received } = receiver(c);

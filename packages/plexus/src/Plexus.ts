@@ -1603,6 +1603,16 @@ export class Plexus {
     const requestId = stamps.requestId as string;
     const origin = user?.userId ?? `node:${stamps.from}`;
     if (stamps.type === LIMITS_REQUEST) {
+      // Utilisateur pas encore connu (son annonce de route n'est pas arrivée) : la base globale
+      // serait une réponse fausse, gardée 5 min. Une erreur le fait redemander plus tard.
+      if (!user) {
+        this.emit(
+          { to: stamps.from, type: stamps.type, replyTo: requestId, error: true },
+          { error: "UNKNOWN_ORIGIN", type: stamps.type },
+          route.avoid,
+        ).catch((error) => this.error$.next({ context: `reply to ${stamps.from}`, error }));
+        return;
+      }
       // Ce que j'accepte de l'utilisateur vérifié qui le demande, surcharge comprise : chiffré de
       // bout en bout comme toute réponse, personne d'autre ne l'apprend.
       const limits =
