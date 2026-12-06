@@ -1,4 +1,4 @@
-import { ConstellationGraph, MessageLog } from "@efficimo/constellation";
+import { ConstellationGraph, MessageLog, useObservableValue } from "@efficimo/constellation";
 import { type DeviceInvite, type Mesh, Plexus, type StorageModes } from "@efficimo/plexus";
 import { type ChangeEvent, useEffect, useState } from "react";
 import {
@@ -155,10 +155,7 @@ export default function App() {
           Utilisateur <code>{mesh.me.user.userId}</code> — stockage :{" "}
           {MODE_LABELS[mesh.storage.user]} — {mesh.me.user.holdsKey ? "clé détenue" : "clé absente"}
           <br />
-          Nœud du navigateur <code>{mesh.me.nodeId}</code> —{" "}
-          {mesh.me.role.getValue() === "gateway"
-            ? "porté par cet onglet"
-            : "porté par un autre onglet, cet onglet passe par lui"}
+          Nœud du navigateur <code>{mesh.me.nodeId}</code> — <TabRoleLabel mesh={mesh} />
         </p>
         <p>
           <label>
@@ -239,4 +236,12 @@ export default function App() {
       </p>
     </main>
   );
+}
+
+/** Le rôle change si l'onglet qui porte le nœud se ferme : cet onglet peut le reprendre. */
+function TabRoleLabel({ mesh }: { mesh: Mesh }) {
+  const role = useObservableValue(mesh.me.role);
+  return role === "gateway"
+    ? "porté par cet onglet"
+    : "porté par un autre onglet, cet onglet passe par lui";
 }
