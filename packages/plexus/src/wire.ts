@@ -166,6 +166,16 @@ export const HopAttestationSchema = z.object({
   signature: signature(),
 });
 
+/** Corps chiffré pour le destinataire (ECIES : ECDH éphémère, HKDF-SHA-256, AES-256-GCM). */
+export const SealedBodySchema = z.object({
+  /** Clé publique éphémère de l'émetteur, propre à ce message. */
+  epk: PublicKeyJwkSchema,
+  /** Vecteur d'initialisation AES-GCM, base64url. */
+  iv: text(32),
+  /** Corps chiffré et son étiquette d'authentification, base64url. */
+  ct: z.string(),
+});
+
 export const PlexusEnvelopeSchema = z.object({
   msgId: id(),
   /** Nombre maximal de sauts (liens traversés). Hors signature. */
@@ -178,8 +188,13 @@ export const PlexusEnvelopeSchema = z.object({
   hops: z.array(HopAttestationSchema).check(z.maxLength(256)),
   emitAt: timestamp(),
   stamps: StampsSchema,
-  /** Absent du JSON quand il vaut `undefined` ; signé comme `null`. */
+  /**
+   * Corps en clair : seulement pour un `broadcast`. Absent du JSON quand il vaut `undefined` ;
+   * signé comme `null`.
+   */
   body: z.optional(z.unknown()),
+  /** Corps chiffré pour le destinataire : obligatoire pour un message adressé à un nœud. */
+  sealed: z.optional(SealedBodySchema),
   /**
    * Nœuds que l'émetteur veut éviter. Signée avec le message : un relais ne peut pas la retirer.
    * Les relais honnêtes n'inondent pas ces nœuds ; le destinataire vérifie qu'ils n'ont pas été

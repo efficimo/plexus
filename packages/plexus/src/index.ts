@@ -31,6 +31,7 @@ export type {
   PeerState,
   PlexusConfig,
   PlexusEnvelope,
+  SealedBody,
   Stamps,
   UserEntry,
 } from "./types.js";
@@ -46,6 +47,7 @@ export {
   PublicKeyJwkSchema,
   RouteAdvertSchema,
   RouteOfferSchema,
+  SealedBodySchema,
   SignalMessageSchema,
   StampsSchema,
   UserMetadataSchema,

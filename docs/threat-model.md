@@ -2,7 +2,7 @@
 
 Ce document dit contre quoi Plexus se protège, ce qui est déjà en place, et ce qui reste à faire.
 Il sert de référence aux phases suivantes : fiabilité du routage (ACK, réputation), gateway par
-navigateur, chiffrement de bout en bout.
+navigateur.
 
 ## Ce qu'on protège
 
@@ -44,6 +44,9 @@ données.
   signature couvre le SDP, donc l'empreinte DTLS. Un lobby malveillant ne peut pas s'interposer
   entre deux nœuds : il peut seulement empêcher la connexion.
 - **Liens directs chiffrés** par DTLS (WebRTC).
+- **Messages chiffrés de bout en bout.** Le corps d'un message adressé à un nœud (envoi, requête,
+  réponse) est chiffré pour la clé de ce nœud, qu'il y ait des relais ou non : les relais ne
+  voient que l'en-tête. Un message adressé en clair est refusé.
 - **Messages signés par leur émetteur d'origine.** La signature couvre `msgId`, `from`, `to`, type,
   identifiants de requête, horodatage et corps ; elle exclut seulement `hops` et `maxHops`, que les
   relais modifient. La clé utilisée est celle du pair direct, de l'annonce de route, ou celle que
@@ -137,25 +140,34 @@ aussi les messages relayés viendra avec les identités parrainées.
 
 ### Confidentialité des messages relayés
 
-Un relais lit tout message qui transite en clair. Les messages seront donc **toujours chiffrés de
-bout en bout**, qu'il y ait des sauts ou non : un seul chemin de code, et aucun risque qu'un message
-parte en clair parce que la route a changé.
+Un relais lirait tout message qui transite en clair. Les messages adressés à un nœud sont donc
+**toujours chiffrés de bout en bout**, qu'il y ait des sauts ou non : un seul chemin de code, et
+aucun risque qu'un message parte en clair parce que la route a changé. Un nœud refuse un message
+adressé dont le corps est en clair (`badPayload`).
 
-Structure d'enveloppe recommandée :
+| Partie de l'enveloppe                          | En clair ? | Modifiable en route ? | Contenu                                                |
+| ---------------------------------------------- | ---------- | --------------------- | ------------------------------------------------------ |
+| En-tête : `msgId`, `stamps`, `emitAt`, `avoid` | Oui        | Non                   | identifiants, émetteur, destinataire, type, horodatage |
+| Route : `hops`, `maxHops`                      | Oui        | Oui (par les relais)  | attestations des relais, plafond de sauts              |
+| `sealed`                                       | Non        | Non                   | corps chiffré, clé éphémère, IV                        |
+| `publicKey`, `signature`                       | —          | Non                   | signature de l'émetteur sur l'en-tête et `sealed`      |
 
-| Partie      | En clair ? | Modifiable en route ? | Contenu                                          |
-| ----------- | ---------- | --------------------- | ------------------------------------------------ |
-| `header`    | Oui        | Non                   | version, `msgId`, `from`, `to`, horodatage, type |
-| `route`     | Oui        | Oui (par les relais)  | sauts restants, chemin parcouru                  |
-| `payload`   | Non        | Non                   | corps chiffré                                    |
-| `signature` | —          | Non                   | signature de l'émetteur sur `header` + `payload` |
-
-- Chiffrement : ECDH entre une clé **éphémère** de l'émetteur et la clé du destinataire, puis HKDF,
-  puis AES-GCM. Le `header` est passé en données associées : il reste lisible mais toute
-  modification est détectée.
-- La signature ne couvre pas `route`, sinon chaque relais la casserait en décrémentant les sauts.
-  C'est déjà le cas des enveloppes actuelles (`hops` et `maxHops` hors signature).
-- Le destinataire rejette un `msgId` déjà vu (rejeu) et un horodatage trop ancien : en place.
+- Chiffrement : ECDH entre une clé **éphémère** de l'émetteur et la clé du destinataire, puis
+  HKDF-SHA-256 (sel : les deux clés publiques), puis AES-256-GCM. L'en-tête est passé en données
+  associées : il reste lisible, mais un corps chiffré ne peut pas être recollé dans un autre
+  message, même re-signé par un tiers.
+- La clé du destinataire est celle de son identité de nœud, la même paire P-256 qui signe : rien
+  de plus à distribuer ni à protéger. Elle arrive avec la route (annonce signée, `nodeId` qui en
+  est l'empreinte) ; un message envoyé avant toute route attend en brouillon, puis est chiffré et
+  signé dès qu'elle apparaît. Utiliser une même clé pour ECDSA et ECDH s'écarte de la séparation
+  des usages recommandée ; aucune attaque pratique n'est connue sur P-256, et le gain de
+  simplicité (une identité, une empreinte) l'emporte.
+- Pas de confidentialité persistante (_forward secrecy_) côté destinataire : un relais qui
+  enregistre les messages chiffrés adressés à un nœud pourra les lire s'il vole un jour la clé
+  privée de ce nœud. Cette clé est non extractible, ce qui réserve ce risque à une compromission
+  du navigateur.
+- La signature ne couvre pas la route, sinon chaque relais la casserait.
+- Le destinataire rejette un `msgId` déjà vu (rejeu) et un horodatage trop ancien.
 - Les métadonnées (`from`, `to`, type, taille, horaires) restent visibles des relais : c'est une
   limite assumée.
 - Les broadcasts ne peuvent pas être chiffrés pour un destinataire unique : ils restent signés mais
@@ -200,16 +212,17 @@ ce navigateur.
 
 ## Feuille de route sécurité
 
-| Phase            | Sujet           | Défenses                                                                         |
-| ---------------- | --------------- | -------------------------------------------------------------------------------- |
-| Fait             | Identité        | Identité par clé, présence et signalisation signées                              |
-| Fait             | Routage         | Annonces signées par la destination, messages signés, `msgId` et horodatage      |
-| Fait             | Sybil           | Hook `acceptPeer` (liste blanche côté application)                               |
-| Fait             | Utilisateurs    | `userId` par clé, nœuds certifiés, profil signé                                  |
-| Fait             | Trou noir       | Passages des relais attestés, nœuds à éviter vérifiés à l'arrivée                |
-| Utilisateurs     | Révocation      | Liste de révocation signée ou certificats à durée limitée                        |
-| Fiabilité        | Trou noir       | ACK signés de bout en bout, réputation locale des voisins                        |
-| Fiabilité        | Rejeu (lobby)   | Signaux trop anciens rejetés                                                     |
-| Chiffrement      | Confidentialité | Enveloppe `header` / `route` / `payload` / `signature`, chiffrement systématique |
-| Contrôle d'accès | Sybil           | Identités parrainées, filtrage des messages relayés                              |
-| Robustesse       | Trou gris, DoS  | Redondance de chemins, plusieurs lobbys, partage de réputation pondéré           |
+| Phase            | Sujet           | Défenses                                                                    |
+| ---------------- | --------------- | --------------------------------------------------------------------------- |
+| Fait             | Identité        | Identité par clé, présence et signalisation signées                         |
+| Fait             | Routage         | Annonces signées par la destination, messages signés, `msgId` et horodatage |
+| Fait             | Sybil           | Hook `acceptPeer` (liste blanche côté application)                          |
+| Fait             | Utilisateurs    | `userId` par clé, nœuds certifiés, profil signé                             |
+| Fait             | Trou noir       | Passages des relais attestés, nœuds à éviter vérifiés à l'arrivée           |
+| Utilisateurs     | Révocation      | Liste de révocation signée ou certificats à durée limitée                   |
+| Fiabilité        | Trou noir       | ACK signés de bout en bout, réputation locale des voisins                   |
+| Fiabilité        | Rejeu (lobby)   | Signaux trop anciens rejetés                                                |
+| Fait             | Confidentialité | Corps chiffré de bout en bout (ECIES) pour tout message adressé             |
+| Chiffrement      | Broadcasts      | Clé de groupe fournie par l'application                                     |
+| Contrôle d'accès | Sybil           | Identités parrainées, filtrage des messages relayés                         |
+| Robustesse       | Trou gris, DoS  | Redondance de chemins, plusieurs lobbys, partage de réputation pondéré      |

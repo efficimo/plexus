@@ -19,7 +19,9 @@ import {
 } from "./identity/user.js";
 import {
   attestHop,
+  checkAvoid,
   Fingerprints,
+  openEnvelope,
   SeenMessages,
   signEnvelope,
   verifyEnvelope,
@@ -61,6 +63,21 @@ const ROUTE_FLUSH_DELAY_MS = 50;
 
 /** Trame de contrôle du routage, échangée seulement entre voisins directs. */
 type ControlFrame = z.infer<typeof ControlFrameSchema>;
+
+/**
+ * Message de ce nœud pas encore signé. Son corps est chiffré pour la clé du destinataire, connue
+ * seulement avec une route : un message en attente de route reste à l'état de brouillon.
+ */
+interface Draft {
+  stamps: Stamps;
+  body: unknown;
+  avoid: string[];
+}
+
+/** En file d'attente : un brouillon de ce nœud, ou un message signé à relayer. */
+type Outgoing = Draft | PlexusEnvelope;
+
+const isEnvelope = (item: Outgoing): item is PlexusEnvelope => "signature" in item;
 
 interface ResolvedConfig {
   maxDirect: number;
@@ -108,8 +125,8 @@ interface Peer {
  * Nœud du maillage Plexus.
  *
  * Découverte via le lobby, connexions WebRTC directes, routage multi-sauts à vecteur de distances
- * (annonces signées par la destination), messages signés par leur émetteur d'origine. Le gateway
- * entre onglets et le chiffrement de bout en bout viendront ensuite.
+ * (annonces signées par la destination), messages signés par leur émetteur d'origine et chiffrés
+ * de bout en bout pour leur destinataire. Le gateway entre onglets viendra ensuite.
  */
 export class Plexus {
   readonly identity: PlexusIdentity;
@@ -157,7 +174,12 @@ export class Plexus {
    */
   readonly onRouteViolation: ReadonlyObservable<{ envelope: PlexusEnvelope; route: MessageRoute }>;
   /** Message abandonné par ce nœud, émis par lui ou relayé (`reason`). */
-  readonly onMessageDropped: ReadonlyObservable<{ envelope: PlexusEnvelope; reason: DropReason }>;
+  readonly onMessageDropped: ReadonlyObservable<{
+    stamps: Stamps;
+    /** Absente pour un message de ce nœud abandonné avant d'avoir été chiffré et signé. */
+    envelope?: PlexusEnvelope;
+    reason: DropReason;
+  }>;
   /** Erreur interne non fatale (lobby injoignable, message rejeté…). */
   readonly onError: ReadonlyObservable<{ context: string; error: unknown }>;
 
@@ -177,7 +199,7 @@ export class Plexus {
   private readonly userVerifier = new UserVerifier();
   private readonly adverts = new AdvertVerifier(this.userVerifier);
   private currentUser: PlexusUser;
-  private readonly pending = new PendingQueue();
+  private readonly pending = new PendingQueue<Outgoing>();
   private readonly seen = new SeenMessages();
   private readonly fingerprints = new Fingerprints();
   /** Routes modifiées ou perdues depuis le dernier envoi incrémental aux voisins. */
@@ -219,7 +241,8 @@ export class Plexus {
     route: MessageRoute;
   }>();
   private readonly messageDropped$ = new Observable<{
-    envelope: PlexusEnvelope;
+    stamps: Stamps;
+    envelope?: PlexusEnvelope;
     reason: DropReason;
   }>();
   private readonly error$ = new Observable<{ context: string; error: unknown }>();
@@ -361,9 +384,7 @@ export class Plexus {
     avoid?: string[];
   }): Promise<void> {
     this.assertJoined();
-    await this.dispatch(
-      await this.sign({ to: options.to, type: options.type }, options.body, options.avoid),
-    );
+    await this.emit({ to: options.to, type: options.type }, options.body, options.avoid);
   }
 
   /**
@@ -372,10 +393,13 @@ export class Plexus {
    */
   async broadcast(options: { type: string; body?: unknown; avoid?: string[] }): Promise<number> {
     this.assertJoined();
+    // Pas de destinataire unique : un broadcast part en clair, lisible par tout le maillage.
     const envelope = await this.sign(
-      { to: BROADCAST, type: options.type },
-      options.body,
-      options.avoid,
+      { from: this.nodeId, to: BROADCAST, type: options.type },
+      {
+        body: options.body,
+        avoid: options.avoid,
+      },
     );
     let reached = 0;
     for (const nodeId of [...this.peers.keys()]) {
@@ -404,11 +428,7 @@ export class Plexus {
     this.assertJoined();
     const requestId = crypto.randomUUID();
     const timeoutMs = options.timeout ?? this.config.requestTimeoutMs;
-    const envelope = await this.sign(
-      { to: options.to, type: options.type, requestId },
-      options.body,
-      options.avoid,
-    );
+    const stamps = { to: options.to, type: options.type, requestId };
     return new Promise<T>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pendingRequests.delete(requestId);
@@ -421,7 +441,7 @@ export class Plexus {
         timer,
         sentAt: Date.now(),
       });
-      this.dispatch(envelope).catch((error) => {
+      this.emit(stamps, options.body, options.avoid).catch((error) => {
         if (!this.pendingRequests.delete(requestId)) return;
         clearTimeout(timer);
         reject(error);
@@ -652,8 +672,8 @@ export class Plexus {
     }
     this.routesLost(this.router.expire(3 * this.config.routeAdvertIntervalMs));
     for (const message of this.pending.expire(this.config.pendingTtlMs)) {
-      this.drop(message.envelope, "noRoute");
-      message.reject(new PlexusNoRouteError(message.envelope.stamps.to));
+      this.dropOutgoing(message.item, "noRoute");
+      message.reject(new PlexusNoRouteError(message.item.stamps.to));
     }
   }
 
@@ -703,7 +723,7 @@ export class Plexus {
     });
     this.peerConnected$.next({ nodeId, userId: pending.user.certificate.userId });
     this.publishState();
-    this.flushPending(nodeId);
+    void this.flushPending(nodeId);
     void this.greet(nodeId).catch((error) => this.error$.next({ context: "routes", error }));
   }
 
@@ -885,7 +905,7 @@ export class Plexus {
     }
     this.scheduleRouteFlush();
     this.publishState();
-    for (const nodeId of nodeIds) this.flushPending(nodeId);
+    for (const nodeId of nodeIds) void this.flushPending(nodeId);
   }
 
   private routesLost(nodeIds: string[]): void {
@@ -938,21 +958,48 @@ export class Plexus {
 
   // --- Messages ---
 
+  /**
+   * Signe un message de ce nœud. Avec `recipient`, son corps est chiffré pour cette clé.
+   */
   private async sign(
-    stamps: Omit<Stamps, "from">,
-    body: unknown,
-    avoid?: string[],
+    stamps: Stamps,
+    { body, avoid }: { body: unknown; avoid?: string[] },
+    recipient?: PublicKeyJwk,
   ): Promise<PlexusEnvelope> {
     const envelope = await signEnvelope(
       this.identity,
-      { from: this.nodeId, ...stamps },
+      stamps,
       body,
       this.config.maxHops,
       avoid,
+      recipient,
     );
     // Nos propres messages, s'ils nous reviennent par un autre chemin, sont des doublons.
     this.seen.markIfNew(envelope.msgId);
     return envelope;
+  }
+
+  /**
+   * Envoie un message de ce nœud à un autre, corps chiffré pour lui. Sans route (donc sans sa
+   * clé), le message attend en brouillon. Se résout quand le message a quitté le nœud.
+   */
+  private async emit(
+    stamps: Omit<Stamps, "from">,
+    body: unknown,
+    avoid: string[] = [],
+  ): Promise<void> {
+    const draft: Draft = {
+      stamps: { from: this.nodeId, ...stamps },
+      body,
+      avoid: checkAvoid(avoid),
+    };
+    const key = this.publicKeyOf(draft.stamps.to);
+    if (!key || !this.nextHopFor(draft.stamps.to)) return this.enqueue(draft);
+    const envelope = await this.sign(draft.stamps, draft, key);
+    // La route a pu disparaître pendant le chiffrement.
+    const nextHop = this.nextHopFor(draft.stamps.to);
+    if (!nextHop) throw new PlexusNoRouteError(draft.stamps.to);
+    this.sendTo(nextHop, envelope);
   }
 
   private sendTo(nodeId: string, message: PlexusEnvelope | ControlFrame): void {
@@ -983,22 +1030,33 @@ export class Plexus {
         return Promise.reject(error);
       }
     }
+    return this.enqueue(envelope);
+  }
+
+  private enqueue(item: Outgoing): Promise<void> {
     return new Promise((resolve, reject) => {
-      const evicted = this.pending.enqueue(envelope, { resolve, reject });
+      const evicted = this.pending.enqueue(item, { resolve, reject });
       if (evicted) {
-        this.drop(evicted.envelope, "noRoute");
-        evicted.reject(new PlexusNoRouteError(evicted.envelope.stamps.to));
+        this.dropOutgoing(evicted.item, "noRoute");
+        evicted.reject(new PlexusNoRouteError(evicted.item.stamps.to));
       }
     });
   }
 
-  /** Une route vers `nodeId` vient d'apparaître : envoie les messages qui l'attendaient. */
-  private flushPending(nodeId: string): void {
-    const nextHop = this.nextHopFor(nodeId);
-    if (!nextHop) return;
+  /**
+   * Une route vers `nodeId` vient d'apparaître, et avec elle sa clé : chiffre et signe les
+   * brouillons qui l'attendaient, et envoie le tout.
+   */
+  private async flushPending(nodeId: string): Promise<void> {
+    const key = this.publicKeyOf(nodeId);
+    if (!key || !this.nextHopFor(nodeId)) return;
     for (const message of this.pending.drain(nodeId)) {
       try {
-        this.sendTo(nextHop, message.envelope);
+        const { item } = message;
+        const envelope = isEnvelope(item) ? item : await this.sign(item.stamps, item, key);
+        const nextHop = this.nextHopFor(nodeId);
+        if (!nextHop) throw new PlexusNoRouteError(nodeId);
+        this.sendTo(nextHop, envelope);
         message.resolve();
       } catch (error) {
         message.reject(error instanceof Error ? error : new Error(String(error)));
@@ -1048,6 +1106,12 @@ export class Plexus {
     if (Math.abs(Date.now() - envelope.emitAt) > this.config.replayWindowMs) {
       return this.reject(from, envelope, "expired");
     }
+    // Un message adressé à un nœud est toujours chiffré ; un broadcast, jamais.
+    const addressed = envelope.stamps.to !== BROADCAST;
+    const sealed = envelope.sealed !== undefined;
+    if (addressed !== sealed || (sealed && envelope.body !== undefined)) {
+      return this.reject(from, envelope, "badPayload");
+    }
     // Clé déjà connue (pair direct, annonce de route) ou, à défaut, celle portée par l'enveloppe.
     const key =
       this.publicKeyOf(envelope.stamps.from) ?? (await this.fingerprints.senderKey(envelope));
@@ -1058,7 +1122,7 @@ export class Plexus {
     if (!this.seen.markIfNew(envelope.msgId)) return;
 
     const { to } = envelope.stamps;
-    if (to === this.nodeId || to === BROADCAST) this.deliver(envelope, path);
+    if (to === this.nodeId || to === BROADCAST) await this.deliver(from, envelope, path);
     if (to === BROADCAST) await this.flood(from, envelope);
     else if (to !== this.nodeId) await this.relay(from, envelope);
   }
@@ -1115,7 +1179,12 @@ export class Plexus {
   }
 
   private drop(envelope: PlexusEnvelope, reason: DropReason): void {
-    this.messageDropped$.next({ envelope, reason });
+    this.messageDropped$.next({ stamps: envelope.stamps, envelope, reason });
+  }
+
+  private dropOutgoing(item: Outgoing, reason: DropReason): void {
+    if (isEnvelope(item)) this.drop(item, reason);
+    else this.messageDropped$.next({ stamps: item.stamps, reason });
   }
 
   private reject(from: string, envelope: PlexusEnvelope, reason: DropReason): void {
@@ -1128,8 +1197,16 @@ export class Plexus {
     });
   }
 
-  private deliver(envelope: PlexusEnvelope, path: string[]): void {
-    const { stamps, body } = envelope;
+  private async deliver(from: string, envelope: PlexusEnvelope, path: string[]): Promise<void> {
+    const { stamps } = envelope;
+    let body = envelope.body;
+    if (envelope.sealed) {
+      try {
+        body = await openEnvelope(this.identity, envelope);
+      } catch {
+        return this.reject(from, envelope, "badPayload");
+      }
+    }
     const avoid = envelope.avoid ?? [];
     const route: MessageRoute = { path, avoid, crossed: path.filter((id) => avoid.includes(id)) };
     if (route.crossed.length > 0) this.routeViolation$.next({ envelope, route });
@@ -1155,13 +1232,11 @@ export class Plexus {
     const respond = (responseBody: unknown, error: boolean) => {
       if (answered) return;
       answered = true;
-      this.sign(
+      this.emit(
         { to: stamps.from, type: stamps.type, replyTo: requestId, ...(error && { error }) },
         responseBody,
         route.avoid,
-      )
-        .then((response) => this.dispatch(response))
-        .catch((cause) => this.error$.next({ context: `reply to ${stamps.from}`, error: cause }));
+      ).catch((cause) => this.error$.next({ context: `reply to ${stamps.from}`, error: cause }));
     };
     this.request$.next({
       stamps,
