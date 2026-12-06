@@ -110,6 +110,32 @@ export class SeenBook {
     this.observe(this.last.users, this.last.nodes);
   }
 
+  /**
+   * Reprend des enregistrements rangés, **déjà vérifiés** (`verifyProfile`). Ce que le carnet sait
+   * déjà l'emporte s'il est plus récent : profil d'`issuedAt` supérieur, `lastSeen` le plus tard.
+   */
+  restore(records: SeenRecord[]): void {
+    for (const saved of records) {
+      const userId = saved.profile.userId;
+      if (userId === this.self()) continue;
+      const record = this.records.get(userId);
+      if (!record) {
+        this.records.set(userId, { ...saved });
+        continue;
+      }
+      if (saved.profile.issuedAt > record.profile.issuedAt) record.profile = saved.profile;
+      if (!this.online.has(userId)) record.lastSeen = Math.max(record.lastSeen, saved.lastSeen);
+      record.direct ||= saved.direct;
+    }
+    this.prune(this.now());
+    this.publish();
+  }
+
+  /** Délai au-delà duquel un utilisateur pas revu est oublié (0 : carnet coupé). */
+  get ttlMs(): number {
+    return this.limits.ttlMs;
+  }
+
   /** Les enregistrements, du plus récemment vu au plus ancien (pour les ranger). */
   snapshot(): SeenRecord[] {
     return [...this.records.values()].sort((a, b) => b.lastSeen - a.lastSeen);

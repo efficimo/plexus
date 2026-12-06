@@ -1,6 +1,7 @@
 # Carnet des utilisateurs vus
 
-> Conception. L'étape 1 du [découpage](#découpage-proposé) (carnet en mémoire) est implémentée.
+> Conception. Les étapes 1 et 2 du [découpage](#découpage-proposé) (carnet en mémoire, puis rangé
+> dans IndexedDB) sont implémentées.
 > Voir aussi la [feuille de route](./roadmap.md) (reprise du
 > gateway) et le [modèle de menace](./threat-model.md) (Sybil).
 

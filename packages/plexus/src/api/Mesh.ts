@@ -19,6 +19,7 @@ import {
 import type { MeshPort } from "./port.js";
 import { PlexusValidationError, type StandardSchema, validate } from "./schema.js";
 import { SeenBook, type SeenOptions, type SeenUser } from "./seen.js";
+import { type SeenStorage, SeenSync } from "./seenStore.js";
 import {
   type MessageError,
   MessageFeed,
@@ -57,6 +58,8 @@ export interface MeshOptions {
   avoid?: string[];
   /** Carnet des utilisateurs vus (`seen`). `false` : seulement ceux en ligne. */
   seen?: false | SeenOptions;
+  /** Où ranger le carnet d'une session à l'autre. Défaut : nulle part (mémoire). */
+  seenStorage?: SeenStorage;
   /** Renseigné par `Plexus.connect` quand les onglets du navigateur partagent un nœud. */
   tabs?: TabLink;
   /**
@@ -117,6 +120,7 @@ export class Mesh {
 
   private readonly directory: Directory;
   private readonly seenBook: SeenBook;
+  private readonly seenSync?: SeenSync;
   private readonly messages$: MessageFeed;
   private readonly errors$ = new Observable<{ context: string; error: unknown }>();
   private readonly handlers = new Map<
@@ -153,6 +157,15 @@ export class Mesh {
     this.seenBook = new SeenBook(() => port.userId, options.seen);
     this.seenBook.observe(port.users.getValue(), port.nodes.getValue());
     this.seen = this.seenBook.users;
+    if (options.seenStorage && options.seen !== false) {
+      this.seenSync = new SeenSync(
+        this.seenBook,
+        options.seenStorage,
+        () => role.getValue() === "gateway",
+        report,
+      );
+      void this.seenSync.load();
+    }
     this.me = this.directory.me;
     this.messages = this.messages$;
     this.diagnostics = {
@@ -163,7 +176,11 @@ export class Mesh {
     };
     this.subscriptions = [
       port.onError.subscribe((error) => this.errors$.next(error)),
-      port.users.subscribe((users) => this.seenBook.observe(users, port.nodes.getValue())),
+      port.users.subscribe((users) => {
+        this.seenBook.observe(users, port.nodes.getValue());
+        this.seenSync?.changed(false);
+      }),
+      this.seenBook.users.subscribe(() => this.seenSync?.changed(true)),
       port.onMessageReceived.subscribe(({ stamps, body, user, route }) => {
         const from = this.directory.peerFor(stamps.from, user?.userId, route.path.length + 1);
         const message = { from, type: stamps.type, body, route };
@@ -338,12 +355,14 @@ export class Mesh {
   /** Oublie un utilisateur du carnet (`seen`), ou tout le carnet sans argument. */
   async forget(userId?: string): Promise<void> {
     this.seenBook.forget(userId);
+    await this.seenSync?.forgotten();
   }
 
   async close(): Promise<void> {
     for (const subscription of this.subscriptions) subscription.unsubscribe();
     for (const { subscription } of [...this.handlers.values()]) subscription.unsubscribe();
     await this.port.leave();
+    await this.seenSync?.close();
     this.messages$.complete();
     this.directory.dispose();
   }
