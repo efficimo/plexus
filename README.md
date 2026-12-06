@@ -350,7 +350,9 @@ Between the tabs of a browser, the limit of the oldest tab handling the type app
 `rate.for` overrides the limits for one peer: it receives `{ userId, nodeId, direct }` and returns
 a preset, a configuration (`perLink`, `perOrigin`, `types`), or nothing to keep the global base.
 It is called once per user and once per direct link, then kept. An overridden user is never a
-stranger.
+stranger. When the application's list changes, `mesh.refreshRates(userId)` (or
+`mesh.refreshRates()` for everybody) calls it again, and direct neighbours receive their new
+limits at once.
 
 ```typescript
 await Plexus.connect(lobby, {

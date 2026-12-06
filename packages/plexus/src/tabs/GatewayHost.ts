@@ -117,6 +117,7 @@ export class GatewayHost {
       onMessageDropped: plexus.onMessageDropped,
       onError: plexus.onError,
       updateProfile: (profile) => this.updateProfile(profile),
+      refreshRates: (userId) => plexus.refreshRates(userId),
       send: (options) => plexus.send(options),
       broadcast: (options) => plexus.broadcast(options),
       request: (options) => plexus.request(options),
@@ -388,6 +389,9 @@ export class GatewayHost {
         return this.plexus.request(args as Parameters<Plexus["request"]>[0]);
       case "updateProfile":
         return this.updateProfile(args as Parameters<Plexus["updateProfile"]>[0]);
+      case "refreshRates":
+        this.plexus.refreshRates((args as { userId?: string }).userId);
+        return Promise.resolve();
     }
   }
 }

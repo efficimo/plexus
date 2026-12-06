@@ -109,7 +109,7 @@ export interface RequestEvent {
   route: MessageRoute;
 }
 
-export type Operation = "send" | "broadcast" | "request" | "updateProfile";
+export type Operation = "send" | "broadcast" | "request" | "updateProfile" | "refreshRates";
 
 /** Satellite → gateway. */
 export type SatelliteFrame =

@@ -201,6 +201,10 @@ export class SatellitePort implements MeshPort {
     await this.run("updateProfile", profile);
   }
 
+  async refreshRates(userId?: string): Promise<void> {
+    await this.run("refreshRates", { userId });
+  }
+
   async send(options: Parameters<Plexus["send"]>[0]): Promise<void> {
     await this.run("send", options);
   }

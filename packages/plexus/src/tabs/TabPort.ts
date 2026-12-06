@@ -149,6 +149,10 @@ export class TabPort implements MeshPort {
     await (await this.ready()).updateProfile(profile);
   }
 
+  async refreshRates(userId?: string): Promise<void> {
+    await (await this.ready()).refreshRates?.(userId);
+  }
+
   async send(options: Parameters<MeshPort["send"]>[0]): Promise<void> {
     await (await this.ready()).send(options);
   }
