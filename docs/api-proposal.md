@@ -255,7 +255,7 @@ Ici la clé utilisateur voyage, chiffrée. C'est le recours, pas le chemin norma
 Un navigateur est **un seul nœud**, quel que soit le nombre d'onglets ouverts : une clé de nœud,
 un `nodeId`, un jeu de connexions WebRTC. Les onglets élisent l'un d'eux, le plus ancien, qui
 porte le nœud (le **gateway**) ; les autres (**satellites**) passent par lui via un
-`BroadcastChannel`. C'est la brique prévue dans `gateway/GatewayManager.ts`.
+`BroadcastChannel`. Notes de conception : [feuille de route](./roadmap.md).
 
 - **Même API dans tous les onglets.** `connect` renvoie un `mesh` identique, que l'onglet soit
   gateway ou satellite : mêmes `peers`, `users`, `messages`, mêmes `send` et `request`. Le gateway
