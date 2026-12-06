@@ -1,3 +1,4 @@
+import { DeferredPromise } from "@efficimo/deferred-promise";
 import { Observable, ObservableValue, type SubscriptionInterface } from "@efficimo/observable";
 import type { MeshPort } from "../api/port.js";
 import { PlexusStateError } from "../errors.js";
@@ -78,7 +79,8 @@ export class TabPort implements MeshPort {
     { exclusive: boolean; subscription?: SubscriptionInterface }
   >();
   private readonly invites = new Map<string, number>();
-  private waiting: { resolve(port: MeshPort): void; reject(error: Error): void }[] = [];
+  /** Le prochain port, attendu par les opérations demandées pendant une reprise. */
+  private next?: DeferredPromise<MeshPort>;
   private closed = false;
   private failure?: Error;
 
@@ -134,8 +136,8 @@ export class TabPort implements MeshPort {
     if (this.closed) return;
     this.closed = true;
     const current = this.detach();
-    const error = new PlexusStateError("The tab has left the mesh");
-    for (const waiter of this.waiting.splice(0)) waiter.reject(error);
+    this.next?.reject(new PlexusStateError("The tab has left the mesh"));
+    this.next = undefined;
     try {
       await current?.port.leave();
     } finally {
@@ -163,7 +165,8 @@ export class TabPort implements MeshPort {
     if (this.current) return Promise.resolve(this.current.port);
     if (this.failure) return Promise.reject(this.failure);
     if (this.closed) return Promise.reject(new PlexusStateError("The tab has left the mesh"));
-    return new Promise((resolve, reject) => this.waiting.push({ resolve, reject }));
+    this.next ??= new DeferredPromise<MeshPort>();
+    return this.next;
   }
 
   private register(type: string, exclusive: boolean): SubscriptionInterface {
@@ -215,7 +218,8 @@ export class TabPort implements MeshPort {
       else link.claimInvite(secret, expiresAt);
     }
     this.role$.next(attachment.role);
-    for (const waiter of this.waiting.splice(0)) waiter.resolve(port);
+    this.next?.resolve(port);
+    this.next = undefined;
   }
 
   private detach(): TabAttachment | undefined {
@@ -256,7 +260,8 @@ export class TabPort implements MeshPort {
         if (error instanceof TabTakeoverError) {
           // Rien ne peut plus passer par cet onglet.
           this.failure = error;
-          for (const waiter of this.waiting.splice(0)) waiter.reject(error);
+          this.next?.reject(error);
+          this.next = undefined;
           return;
         }
         await new Promise((resolve) => setTimeout(resolve, RETRY_DELAY_MS));

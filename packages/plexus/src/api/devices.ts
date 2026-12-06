@@ -1,3 +1,4 @@
+import { TimeoutDeferredPromise } from "@efficimo/deferred-promise";
 import { Observable } from "@efficimo/observable";
 import * as z from "zod/mini";
 import { PlexusInviteError, PlexusRemoteError, PlexusStateError } from "../errors.js";
@@ -366,33 +367,24 @@ function askUserNodes(
   ask: (nodeId: string) => Promise<unknown>,
   timeoutMs: number,
 ): Promise<unknown> {
-  return new Promise((resolve, reject) => {
-    const asked = new Set<string>();
-    const reasons: string[] = [];
-    let settled = false;
-    let subscription: { unsubscribe(): void } | undefined;
-    const finish = (outcome: () => void) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      queueMicrotask(() => subscription?.unsubscribe());
-      outcome();
-    };
-    const timer = setTimeout(() => {
-      const why = reasons.length > 0 ? reasons.join("; ") : "no node of this user is reachable";
-      finish(() =>
-        reject(new PlexusInviteError(`No device holding the user key certified this node: ${why}`)),
-      );
-    }, timeoutMs);
-    subscription = port.users.subscribe((users) => {
-      for (const nodeId of users[userId]?.nodeIds ?? []) {
-        if (asked.has(nodeId)) continue;
-        asked.add(nodeId);
-        ask(nodeId).then(
-          (response) => finish(() => resolve(response)),
-          (error) => reasons.push(remoteMessage(error)),
-        );
-      }
-    });
+  const asked = new Set<string>();
+  const reasons: string[] = [];
+  const answer = new TimeoutDeferredPromise<unknown>(timeoutMs, () => {
+    const why = reasons.length > 0 ? reasons.join("; ") : "no node of this user is reachable";
+    return new PlexusInviteError(`No device holding the user key certified this node: ${why}`);
   });
+  const subscription = port.users.subscribe((users) => {
+    for (const nodeId of users[userId]?.nodeIds ?? []) {
+      if (asked.has(nodeId)) continue;
+      asked.add(nodeId);
+      ask(nodeId).then(
+        (response) => answer.resolve(response),
+        (error) => reasons.push(remoteMessage(error)),
+      );
+    }
+  });
+  // Réglée après coup (réponse ou délai) : `subscription` est alors affectée.
+  const stop = () => subscription.unsubscribe();
+  answer.then(stop, stop);
+  return answer;
 }
