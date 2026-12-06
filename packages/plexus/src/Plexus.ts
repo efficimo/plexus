@@ -42,12 +42,9 @@ import { SendPacer } from "./rate/pacer.js";
 import { AdvertVerifier, createAdvert, type RouteAdvert } from "./routing/advert.js";
 import { type RouteOffer, Router } from "./routing/Router.js";
 import { Scheduler } from "./scheduler/Scheduler.js";
-import type {
-  PeerLink,
-  PeerTransport,
-  PendingAnswer,
-  PendingOffer,
-} from "./transport/PeerTransport.js";
+import { type Candidate, LobbyCarrier, type SignalCarrier } from "./signaling/carrier.js";
+import { type Session, Sessions } from "./signaling/sessions.js";
+import type { PeerLink, PeerTransport } from "./transport/PeerTransport.js";
 import { WebRtcTransport } from "./transport/WebRtcTransport.js";
 import type {
   Capacity,
@@ -108,17 +105,6 @@ interface ResolvedConfig {
   maxHops: number;
   pendingTtlMs: number;
   replayWindowMs: number;
-}
-
-/** Connexion en cours d'établissement avec un pair. */
-interface PendingConnection {
-  sessionId: string;
-  instanceId: string;
-  publicKey: PublicKeyJwk;
-  user: PlexusUser;
-  startedAt: number;
-  offer?: PendingOffer;
-  answer?: PendingAnswer;
 }
 
 /** Une requête en attente : seul `to` peut y répondre ; `sentAt` donne la latence. */
@@ -242,7 +228,9 @@ export class Plexus {
   private readonly onUserChange?: PlexusConfig["onUserChange"];
 
   private readonly peers = new Map<string, Peer>();
-  private readonly connecting = new Map<string, PendingConnection>();
+  /** Connexions en cours d'établissement, quel que soit le porteur de leurs signaux. */
+  private readonly sessions = new Sessions();
+  private readonly lobbyCarrier: LobbyCarrier;
   /** Nœuds à ne pas relancer avant l'échéance (connexion échouée). */
   private readonly retryAfter = new ExpiringMap<true>({ maxEntries: MAX_KNOWN_NODES });
   /** Réponses attendues, par `requestId`, chacune avec son délai. */
@@ -337,6 +325,8 @@ export class Plexus {
     }
     this.currentUser = config.user;
     this.lobby = config.lobby;
+    this.lobbyCarrier = new LobbyCarrier(config.lobby, this.nodeId);
+    this.listen(this.lobbyCarrier);
     this.transport = config.transport ?? new WebRtcTransport({ iceServers: config.iceServers });
     this.config = {
       maxDirect: config.maxDirect ?? 8,
@@ -471,7 +461,7 @@ export class Plexus {
     if (!this.joined) return;
     this.joined = false;
     this.scheduler.stop();
-    for (const nodeId of [...this.connecting.keys()]) this.abortConnection(nodeId, "left");
+    for (const session of this.sessions.all()) this.endSession(session, "left");
     for (const peer of [...this.peers.values()]) peer.link.close();
     this.replies.clear(new PlexusStateError("Node left before the request completed"));
     this.pacer?.clear(new PlexusStateError("Node left before the message could be sent"));
@@ -590,7 +580,7 @@ export class Plexus {
   // --- Lobby ---
 
   private freeSlots(): number {
-    return Math.max(0, this.config.maxDirect - this.peers.size - this.connecting.size);
+    return Math.max(0, this.config.maxDirect - this.peers.size - this.sessions.bound.size);
   }
 
   private async announce(): Promise<void> {
@@ -625,140 +615,181 @@ export class Plexus {
     return valid;
   }
 
-  /** Propose une connexion aux pairs du lobby. Seul le plus petit `nodeId` d'une paire initie. */
+  /** Propose une connexion aux candidats. Seul le plus petit `nodeId` d'une paire initie. */
   private async discover(): Promise<void> {
     if (!this.joined) return;
+    for (const candidate of await this.lobbyCandidates()) {
+      if (this.freeSlots() === 0) return;
+      await this.consider(candidate);
+    }
+  }
+
+  /**
+   * Les présences vérifiées du lobby. Au passage, un pair qui a redémarré perd son ancien lien,
+   * mort même s'il paraît ouvert.
+   */
+  private async lobbyCandidates(): Promise<Candidate[]> {
     const entries: unknown[] = await this.lobby.list();
+    const candidates: Candidate[] = [];
     for (const raw of entries) {
       // Le lobby n'est pas de confiance : une entrée mal formée est ignorée.
       const parsed = PresenceEntrySchema.safeParse(raw);
       if (!parsed.success) continue;
       const entry = parsed.data;
-      const id = entry.nodeId;
-      if (id === this.nodeId || !(await this.isAuthentic(entry))) continue;
-      // Le pair a redémarré : notre lien vers l'ancienne instance est mort, même s'il paraît ouvert.
-      const peer = this.peers.get(id);
+      if (entry.nodeId === this.nodeId || !(await this.isAuthentic(entry))) continue;
+      const peer = this.peers.get(entry.nodeId);
       if (peer && peer.instanceId !== entry.instanceId) peer.link.close();
-      if (this.freeSlots() === 0) return;
-      if (this.peers.has(id) || this.connecting.has(id)) continue;
-      if (!(this.nodeId < id) || entry.freeSlots <= 0) continue;
-      if (this.retryAfter.has(id) || this.banned.has(id)) continue;
-      if (!(await this.accepts(candidateOf(id, entry.publicKey, entry.user)))) continue;
-      // L'application a pu répondre de façon asynchrone : l'état a pu changer entre-temps.
-      if (this.peers.has(id) || this.connecting.has(id) || this.freeSlots() === 0) continue;
-      void this.initiate(id, entry.instanceId, entry.user, entry.publicKey);
+      candidates.push({
+        nodeId: entry.nodeId,
+        instanceId: entry.instanceId,
+        publicKey: entry.publicKey,
+        user: entry.user,
+        freeSlots: entry.freeSlots,
+        carrier: this.lobbyCarrier,
+      });
     }
+    return candidates;
   }
 
-  private async initiate(
-    remoteId: string,
-    instanceId: string,
-    user: PlexusUser,
-    publicKey: PublicKeyJwk,
-  ): Promise<void> {
-    const sessionId = crypto.randomUUID();
-    this.startConnecting(remoteId, {
-      sessionId,
-      instanceId,
-      user,
-      publicKey,
-      startedAt: Date.now(),
-    });
+  /** Propose un lien au candidat, si les règles le permettent et que l'application l'accepte. */
+  private async consider(candidate: Candidate): Promise<void> {
+    const id = candidate.nodeId;
+    const busy = () => this.peers.has(id) || this.sessions.forNode(id) !== undefined;
+    if (busy() || !(this.nodeId < id) || (candidate.freeSlots ?? 1) <= 0) return;
+    if (this.retryAfter.has(id) || this.banned.has(id)) return;
+    if (!(await this.accepts(candidateOf(id, candidate.publicKey, candidate.user)))) return;
+    // L'application a pu répondre de façon asynchrone : l'état a pu changer entre-temps.
+    if (busy() || this.freeSlots() === 0) return;
+    void this.initiate(candidate);
+  }
+
+  private async initiate(candidate: Candidate): Promise<void> {
+    const now = Date.now();
+    const { nodeId, instanceId, publicKey, user, carrier } = candidate;
+    const session: Session = {
+      sessionId: crypto.randomUUID(),
+      role: "offer",
+      remote: { nodeId, instanceId, publicKey, user },
+      carrier,
+      startedAt: now,
+      deadline: now + this.config.connectTimeoutMs,
+    };
+    this.startSession(session);
     try {
-      const offer = await this.transport.createOffer(remoteId);
-      const pending = this.connecting.get(remoteId);
-      if (pending?.sessionId !== sessionId) {
+      const offer = await this.transport.createOffer(nodeId);
+      if (!this.sessions.has(session)) {
         offer.cancel();
         return;
       }
-      pending.offer = offer;
-      await this.lobby.signal(await this.signalTo(remoteId, sessionId, "offer", offer.sdp));
+      session.offer = offer;
+      await carrier.send(await this.signalTo(nodeId, session.sessionId, "offer", offer.sdp));
     } catch (error) {
-      this.failConnection(remoteId, sessionId, error);
+      this.failSession(session, error);
     }
+  }
+
+  /** Traite les signaux d'un porteur un à un, dans leur ordre d'arrivée. */
+  private listen(carrier: SignalCarrier): void {
+    let queue = Promise.resolve();
+    carrier.incoming.subscribe((raw) => {
+      queue = queue
+        .then(() => this.receiveSignal(raw, carrier))
+        .catch((error) => this.error$.next({ context: "signal", error }));
+    });
   }
 
   private async pollSignals(): Promise<void> {
     if (!this.joined) return;
-    const messages: unknown[] = await this.lobby.drainSignals(this.nodeId);
-    for (const raw of messages) {
-      const parsed = SignalMessageSchema.safeParse(raw);
-      if (!parsed.success) {
-        this.error$.next({
-          context: "signal",
-          error: new Error(`Malformed signal: ${z.prettifyError(parsed.error)}`),
-        });
-        continue;
-      }
-      const message = parsed.data;
-      if (message.to !== this.nodeId || message.from === this.nodeId) continue;
-      if (
-        !(await isAuthenticSignal(message)) ||
-        !(await this.userVerifier.verify(message.fromUser, message.from))
-      ) {
-        this.error$.next({
-          context: "signal",
-          error: new Error(`Rejected unauthenticated signal claiming to come from ${message.from}`),
-        });
-        continue;
-      }
-      if (message.kind === "offer") void this.handleOffer(message);
-      else if (message.kind === "answer") void this.handleAnswer(message);
-      else this.handleReject(message);
-    }
+    await this.lobbyCarrier.poll();
   }
 
-  private async handleOffer(message: SignalMessage): Promise<void> {
+  /** Un signal arrivé par `carrier` : validé, authentifié, puis traité selon son type. */
+  private async receiveSignal(raw: unknown, carrier: SignalCarrier): Promise<void> {
+    const parsed = SignalMessageSchema.safeParse(raw);
+    if (!parsed.success) {
+      this.error$.next({
+        context: "signal",
+        error: new Error(`Malformed signal: ${z.prettifyError(parsed.error)}`),
+      });
+      return;
+    }
+    const message = parsed.data;
+    if (message.to !== this.nodeId || message.from === this.nodeId) return;
+    if (
+      !(await isAuthenticSignal(message)) ||
+      !(await this.userVerifier.verify(message.fromUser, message.from))
+    ) {
+      this.error$.next({
+        context: "signal",
+        error: new Error(`Rejected unauthenticated signal claiming to come from ${message.from}`),
+      });
+      return;
+    }
+    if (message.kind === "offer") void this.handleOffer(message, carrier);
+    else if (message.kind === "answer") void this.handleAnswer(message);
+    else this.handleReject(message);
+  }
+
+  private async handleOffer(message: SignalMessage, carrier: SignalCarrier): Promise<void> {
     const { from, sessionId } = message;
     if (!message.sdp) return;
+    const reject = async () => carrier.send(await this.signalTo(from, sessionId, "reject"));
     const candidate = candidateOf(from, message.publicKey, message.fromUser);
     if (this.banned.has(from) || !(await this.accepts(candidate))) {
-      await this.lobby.signal(await this.signalTo(from, sessionId, "reject"));
+      await reject();
       return;
     }
     // Un pair qui revient (onglet rechargé, même nodeId) remplace l'ancien lien, peut-être mort.
     this.peers.get(from)?.link.close();
-    if (this.connecting.has(from)) this.abortConnection(from, "superseded");
+    const previous = this.sessions.forNode(from);
+    if (previous) this.endSession(previous, "superseded");
     if (this.freeSlots() === 0) {
-      await this.lobby.signal(await this.signalTo(from, sessionId, "reject"));
+      await reject();
       return;
     }
-    this.startConnecting(from, {
+    const now = Date.now();
+    const session: Session = {
       sessionId,
-      instanceId: message.fromInstanceId,
-      user: message.fromUser,
-      publicKey: message.publicKey,
-      startedAt: Date.now(),
-    });
+      role: "answer",
+      remote: {
+        nodeId: from,
+        instanceId: message.fromInstanceId,
+        publicKey: message.publicKey,
+        user: message.fromUser,
+      },
+      carrier,
+      startedAt: now,
+      deadline: now + this.config.connectTimeoutMs,
+    };
+    this.startSession(session);
     try {
       const answer = await this.transport.acceptOffer(from, message.sdp);
-      const pending = this.connecting.get(from);
-      if (pending?.sessionId !== sessionId) {
+      if (!this.sessions.has(session)) {
         answer.cancel();
         return;
       }
-      pending.answer = answer;
-      await this.lobby.signal(await this.signalTo(from, sessionId, "answer", answer.sdp));
-      this.openLink(from, sessionId, await answer.link);
+      session.answer = answer;
+      await carrier.send(await this.signalTo(from, sessionId, "answer", answer.sdp));
+      this.openLink(session, await answer.link);
     } catch (error) {
-      this.failConnection(from, sessionId, error);
+      this.failSession(session, error);
     }
   }
 
   private async handleAnswer(message: SignalMessage): Promise<void> {
-    const pending = this.connecting.get(message.from);
-    if (!pending?.offer || pending.sessionId !== message.sessionId || !message.sdp) return;
+    const session = this.sessions.offer(message.sessionId);
+    if (!session?.offer || session.remote?.nodeId !== message.from || !message.sdp) return;
     try {
-      this.openLink(message.from, message.sessionId, await pending.offer.complete(message.sdp));
+      this.openLink(session, await session.offer.complete(message.sdp, message.from));
     } catch (error) {
-      this.failConnection(message.from, message.sessionId, error);
+      this.failSession(session, error);
     }
   }
 
   private handleReject(message: SignalMessage): void {
-    const pending = this.connecting.get(message.from);
-    if (pending?.sessionId !== message.sessionId) return;
-    this.failConnection(message.from, message.sessionId, new Error("rejected"));
+    const session = this.sessions.offer(message.sessionId);
+    if (!session || session.remote?.nodeId !== message.from) return;
+    this.failSession(session, new Error("rejected"));
   }
 
   private async accepts(peer: PeerCandidate): Promise<boolean> {
@@ -796,9 +827,10 @@ export class Plexus {
 
   // --- Cycle de vie des connexions ---
 
-  private startConnecting(nodeId: string, pending: PendingConnection): void {
-    this.connecting.set(nodeId, pending);
-    this.peerConnecting$.next({ nodeId });
+  private startSession(session: Session): void {
+    this.sessions.add(session);
+    if (!session.remote) return;
+    this.peerConnecting$.next({ nodeId: session.remote.nodeId });
     this.publishState();
   }
 
@@ -807,11 +839,9 @@ export class Plexus {
    * ne s'annonce plus et les messages restés trop longtemps sans route.
    */
   private sweep(): void {
-    const deadline = Date.now() - this.config.connectTimeoutMs;
-    for (const [nodeId, pending] of this.connecting) {
-      if (pending.startedAt < deadline) {
-        this.failConnection(nodeId, pending.sessionId, new Error("connection timed out"));
-      }
+    const now = Date.now();
+    for (const session of this.sessions.all()) {
+      if (session.deadline < now) this.failSession(session, new Error("connection timed out"));
     }
     this.routesLost(this.router.expire(3 * this.config.routeAdvertIntervalMs));
     for (const message of this.pending.expire(this.config.pendingTtlMs)) {
@@ -820,29 +850,38 @@ export class Plexus {
     }
   }
 
-  private failConnection(nodeId: string, sessionId: string, error: unknown): void {
-    if (this.connecting.get(nodeId)?.sessionId !== sessionId) return;
-    this.retryAfter.set(nodeId, true, Date.now() + this.config.retryDelayMs);
-    this.abortConnection(nodeId, error instanceof Error ? error.message : String(error));
+  /** La session a échoué : son pair n'est pas relancé avant `retryDelayMs`. */
+  private failSession(session: Session, error: unknown): void {
+    if (!this.sessions.has(session)) return;
+    const nodeId = session.remote?.nodeId;
+    if (nodeId !== undefined) {
+      this.retryAfter.set(nodeId, true, Date.now() + this.config.retryDelayMs);
+    }
+    this.endSession(session, error instanceof Error ? error.message : String(error));
   }
 
-  private abortConnection(nodeId: string, reason: string): void {
-    const pending = this.connecting.get(nodeId);
-    if (!pending) return;
-    this.connecting.delete(nodeId);
-    pending.offer?.cancel();
-    pending.answer?.cancel();
-    this.peerLost$.next({ nodeId, reason });
+  private endSession(session: Session, reason: string): void {
+    if (!this.sessions.delete(session)) return;
+    session.offer?.cancel();
+    session.answer?.cancel();
+    if (!session.remote) return;
+    this.peerLost$.next({ nodeId: session.remote.nodeId, reason });
     this.publishState();
   }
 
-  private openLink(nodeId: string, sessionId: string, link: PeerLink): void {
-    const pending = this.connecting.get(nodeId);
-    if (!this.joined || pending?.sessionId !== sessionId || this.banned.has(nodeId)) {
+  private openLink(session: Session, link: PeerLink): void {
+    const pending = session.remote;
+    if (
+      !this.joined ||
+      !pending ||
+      !this.sessions.has(session) ||
+      this.banned.has(pending.nodeId)
+    ) {
       link.close();
       return;
     }
-    this.connecting.delete(nodeId);
+    const { nodeId } = pending;
+    this.sessions.delete(session);
     this.retryAfter.delete(nodeId);
     // Traitement en série par lien : la vérification des signatures est asynchrone, l'ordre
     // d'arrivée doit pourtant être respecté.
@@ -909,7 +948,7 @@ export class Plexus {
    */
   private userOf(nodeId: string): PlexusUser | undefined {
     const candidates = [
-      this.connecting.get(nodeId)?.user,
+      this.sessions.forNode(nodeId)?.remote.user,
       this.peers.get(nodeId)?.user,
       this.router.get(nodeId)?.advert.user,
     ].filter((user): user is PlexusUser => user !== undefined);
@@ -933,7 +972,7 @@ export class Plexus {
       }
     };
     consider(this.currentUser);
-    for (const pending of this.connecting.values()) consider(pending.user);
+    for (const session of this.sessions.bound.values()) consider(session.remote.user);
     for (const peer of this.peers.values()) consider(peer.user);
     for (const route of this.router.all().values()) consider(route.advert.user);
     return profiles;
@@ -979,11 +1018,11 @@ export class Plexus {
         ...fields,
       };
     };
-    for (const [nodeId, pending] of this.connecting) {
-      nodes[nodeId] = entry(nodeId, pending.publicKey, {
+    for (const [nodeId, session] of this.sessions.bound) {
+      nodes[nodeId] = entry(nodeId, session.remote.publicKey, {
         distance: 1,
         state: "connecting",
-        lastSeen: pending.startedAt,
+        lastSeen: session.startedAt,
       });
     }
     for (const [nodeId, peer] of this.peers) {

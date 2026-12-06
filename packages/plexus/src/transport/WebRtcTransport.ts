@@ -61,7 +61,7 @@ export class WebRtcTransport implements PeerTransport {
     this.iceGatheringTimeoutMs = options.iceGatheringTimeoutMs ?? 5_000;
   }
 
-  async createOffer(remoteId: string): Promise<PendingOffer> {
+  async createOffer(): Promise<PendingOffer> {
     const pc = new this.PeerConnection({ iceServers: this.iceServers });
     try {
       const channel = pc.createDataChannel("plexus", { ordered: true });
@@ -69,7 +69,7 @@ export class WebRtcTransport implements PeerTransport {
       const sdp = await this.gatheredDescription(pc);
       return {
         sdp,
-        complete: async (answerSdp) => {
+        complete: async (answerSdp, remoteId) => {
           await pc.setRemoteDescription({ type: "answer", sdp: answerSdp });
           await waitOpen(channel);
           return new WebRtcLink(remoteId, pc, channel);
