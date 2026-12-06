@@ -51,8 +51,8 @@ import * as z from "zod/mini";
 
 export const Search = defineChannel("search", {
   message: z.object({ text: z.string().check(z.maxLength(2_000)) }), // send, broadcast, subscribe
-  request: z.object({ q: z.string() }),                              // corps d'une requête
-  response: z.array(z.string()),                                     // sa réponse
+  request: z.object({ q: z.string() }), // corps d'une requête
+  response: z.array(z.string()), // sa réponse
 });
 
 // Sans validation à l'exécution, le typage seul :
@@ -165,7 +165,10 @@ les valeurs par défaut : `mesh.channel(Search, { timeout: 2_000 })`, `bob.chann
 ## Types
 
 ```ts
-interface Received<T> { body: T; route: MessageRoute }
+interface Received<T> {
+  body: T;
+  route: MessageRoute;
+}
 
 type MeshMessage = Received<unknown> & { from: Peer; type: string };
 type PeerMessage = Received<unknown> & { type: string };
@@ -176,7 +179,11 @@ type UserChannelMessage<T> = Received<T> & { from: Peer };
 
 interface ChannelContract<M, Q, R> {
   readonly name: string;
-  readonly schemas: { message?: StandardSchema<M>; request?: StandardSchema<Q>; response?: StandardSchema<R> };
+  readonly schemas: {
+    message?: StandardSchema<M>;
+    request?: StandardSchema<Q>;
+    response?: StandardSchema<R>;
+  };
 }
 ```
 
