@@ -115,7 +115,7 @@ describe("Utilisateurs du maillage", () => {
       freeSlots: 8,
       publishedAt: Date.now(),
     };
-    await mesh.beacon.announce({
+    await mesh.lobby.announce({
       ...entry,
       publicKey: node.publicKey,
       signature: await node.sign(

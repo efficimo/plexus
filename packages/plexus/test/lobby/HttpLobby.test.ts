@@ -2,23 +2,23 @@ import assert from "node:assert/strict";
 import type { AddressInfo } from "node:net";
 import { after, before, describe, it } from "node:test";
 import { createLobbyServer } from "@efficimo/plexus-local-lobby";
-import { HttpBeacon } from "../../src/beacon/HttpBeacon.js";
-import { PlexusBeaconError } from "../../src/errors.js";
+import { PlexusLobbyError } from "../../src/errors.js";
 import type { PlexusUser } from "../../src/identity/user.js";
+import { HttpLobby } from "../../src/lobby/HttpLobby.js";
 
 const key = { kty: "EC" as const, crv: "P-256" as const, x: "x", y: "y" };
 /** Opaque pour le lobby : seuls les nœuds vérifient l'utilisateur. */
 const user = {} as PlexusUser;
 
-describe("HttpBeacon contre le lobby local", () => {
+describe("HttpLobby contre le lobby local", () => {
   const server = createLobbyServer();
-  let beacon: HttpBeacon;
+  let lobby: HttpLobby;
   let url: string;
 
   before(async () => {
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-    beacon = new HttpBeacon({ url });
+    lobby = HttpLobby.create(url);
   });
 
   after(() => new Promise<void>((resolve) => server.close(() => resolve())));
@@ -33,10 +33,10 @@ describe("HttpBeacon contre le lobby local", () => {
       publicKey: key,
       signature: "s",
     };
-    await beacon.announce(entry);
-    assert.deepEqual(await beacon.list(), [entry]);
-    await beacon.withdraw("a");
-    assert.deepEqual(await beacon.list(), []);
+    await lobby.announce(entry);
+    assert.deepEqual(await lobby.list(), [entry]);
+    await lobby.withdraw("a");
+    assert.deepEqual(await lobby.list(), []);
   });
 
   it("signal puis drainSignals, une seule fois", async () => {
@@ -52,16 +52,16 @@ describe("HttpBeacon contre le lobby local", () => {
       publicKey: key,
       signature: "s",
     };
-    await beacon.signal(message);
-    assert.deepEqual(await beacon.drainSignals("b/c"), [message]);
-    assert.deepEqual(await beacon.drainSignals("b/c"), []);
+    await lobby.signal(message);
+    assert.deepEqual(await lobby.drainSignals("b/c"), [message]);
+    assert.deepEqual(await lobby.drainSignals("b/c"), []);
   });
 
-  it("lève PlexusBeaconError sur une réponse en erreur", async () => {
-    const invalid = new HttpBeacon({ url: `${url}/nowhere` });
-    await assert.rejects(invalid.list(), PlexusBeaconError);
+  it("lève PlexusLobbyError sur une réponse en erreur", async () => {
+    const invalid = HttpLobby.create(`${url}/nowhere`);
+    await assert.rejects(invalid.list(), PlexusLobbyError);
     await assert.rejects(
-      beacon.announce({
+      lobby.announce({
         nodeId: "",
         instanceId: "i",
         user,
@@ -70,7 +70,23 @@ describe("HttpBeacon contre le lobby local", () => {
         publicKey: key,
         signature: "s",
       }),
-      (error: PlexusBeaconError) => error.status === 400,
+      (error: PlexusLobbyError) => error.status === 400,
     );
+  });
+
+  it("ajoute les en-têtes fournis et passe par le fetch fourni", async () => {
+    const seen: Headers[] = [];
+    const custom = HttpLobby.create(url, {
+      headers: { authorization: "Bearer t" },
+      fetch: (input, init) => {
+        seen.push(new Headers(init?.headers));
+        return fetch(input, init);
+      },
+      discoveryIntervalMs: 50,
+    });
+    assert.deepEqual(custom.intervals, { discoveryIntervalMs: 50 });
+    await custom.list();
+    assert.equal(seen.length, 1);
+    assert.equal(seen[0].get("authorization"), "Bearer t");
   });
 });

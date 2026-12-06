@@ -1,15 +1,15 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import { RTCPeerConnection } from "node-datachannel/polyfill";
-import { MemoryBeacon } from "../../src/beacon/MemoryBeacon.js";
 import { PlexusIdentity } from "../../src/identity/PlexusIdentity.js";
 import { createPlexusUser } from "../../src/identity/user.js";
+import { MemoryLobby } from "../../src/lobby/MemoryLobby.js";
 import { Plexus } from "../../src/Plexus.js";
 import { WebRtcTransport } from "../../src/transport/WebRtcTransport.js";
 import { connectedIds, waitFor } from "../helpers.js";
 
 describe("WebRtcTransport (node-datachannel)", () => {
-  const beacon = new MemoryBeacon();
+  const lobby = MemoryLobby.create({ discoveryIntervalMs: 50, signalPollIntervalMs: 20 });
   const transport = () =>
     new WebRtcTransport({
       iceServers: [],
@@ -21,10 +21,8 @@ describe("WebRtcTransport (node-datachannel)", () => {
     return new Plexus({
       identity,
       user: await createPlexusUser(identity, identity, { name }),
-      beacon,
+      lobby,
       transport: transport(),
-      discoveryIntervalMs: 50,
-      signalPollIntervalMs: 20,
     });
   };
   let a: Plexus;

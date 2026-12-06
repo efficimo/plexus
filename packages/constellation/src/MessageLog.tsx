@@ -6,30 +6,46 @@ import type { MessageLogProps } from "./types.js";
 interface LogEntry {
   id: string;
   kind: "message" | "request" | "response";
-  stamps: Stamps;
-  /** Utilisateur vérifié de l'émetteur, s'il est connu. */
-  from?: string;
+  type: string;
+  /** Nom de l'utilisateur vérifié de l'émetteur, à défaut le début de son `nodeId`. */
+  from: string;
+  to: string;
   at: number;
 }
 
-export function MessageLog({ node, maxEntries = 50, className }: MessageLogProps) {
+export function MessageLog({ mesh, maxEntries = 50, className }: MessageLogProps) {
   const [log, setLog] = useState<LogEntry[]>([]);
 
   useEffect(() => {
-    const push = (kind: LogEntry["kind"], stamps: Stamps, user?: UserSummary) => {
-      const from = user && displayName(user.userId, user.metadata);
-      const entry = { id: crypto.randomUUID(), kind, stamps, from, at: Date.now() };
-      setLog((previous) => [entry, ...previous].slice(0, maxEntries));
+    const push = (entry: Omit<LogEntry, "id" | "at">) => {
+      setLog((previous) =>
+        [{ ...entry, id: crypto.randomUUID(), at: Date.now() }, ...previous].slice(0, maxEntries),
+      );
     };
+    const fromStamps = (kind: LogEntry["kind"], stamps: Stamps, user?: UserSummary) =>
+      push({
+        kind,
+        type: stamps.type,
+        from: user ? displayName(user.userId, user.metadata) : stamps.from.slice(0, 8),
+        to: stamps.to,
+      });
     const subscriptions = [
-      node.onMessageReceived.subscribe(({ stamps, user }) => push("message", stamps, user)),
-      node.onRequest.subscribe(({ stamps, user }) => push("request", stamps, user)),
-      node.onResponse.subscribe(({ stamps }) => push("response", stamps)),
+      mesh.messages.subscribe(({ from, type }) =>
+        push({
+          kind: "message",
+          type,
+          from: displayName(from.user.userId, from.user.profile.getValue()),
+          to: mesh.me.nodeId,
+        }),
+      ),
+      // Requêtes et réponses : flux bas niveau du `Plexus`, la façade les traite par `handle`.
+      mesh.plexus.onRequest.subscribe(({ stamps, user }) => fromStamps("request", stamps, user)),
+      mesh.plexus.onResponse.subscribe(({ stamps }) => fromStamps("response", stamps)),
     ];
     return () => {
       for (const subscription of subscriptions) subscription.unsubscribe();
     };
-  }, [node, maxEntries]);
+  }, [mesh, maxEntries]);
 
   return (
     <aside className={className}>
@@ -38,9 +54,9 @@ export function MessageLog({ node, maxEntries = 50, className }: MessageLogProps
         {log.map((entry) => (
           <li key={entry.id} data-kind={entry.kind}>
             <time>{new Date(entry.at).toLocaleTimeString()}</time> <span>{entry.kind}</span>{" "}
-            <strong>{entry.stamps.type}</strong>{" "}
+            <strong>{entry.type}</strong>{" "}
             <span>
-              {entry.from ?? entry.stamps.from.slice(0, 8)} → {entry.stamps.to.slice(0, 8)}
+              {entry.from} → {entry.to.slice(0, 8)}
             </span>
           </li>
         ))}

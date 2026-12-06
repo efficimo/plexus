@@ -1,53 +1,41 @@
 import { ConstellationGraph, MessageLog } from "@efficimo/constellation";
-import {
-  createPlexusUser,
-  exportIdentityBackup,
-  type IdentityStoreMode,
-  importIdentityBackup,
-  loadOrCreateIdentity,
-  Plexus,
-  type PlexusIdentity,
-  signProfile,
-} from "@efficimo/plexus";
+import { type IdentityStoreMode, type Mesh, Plexus } from "@efficimo/plexus";
 import { type ChangeEvent, useEffect, useState } from "react";
 import {
-  createLocalBeacon,
-  detectTabIdentityStore,
-  detectUserIdentityStore,
+  createLocalLobby,
   downloadJson,
   maxDirectFromUrl,
-  nameFor,
   rememberName,
+  storedName,
 } from "./config.js";
 
-const MODE_LABELS: Record<IdentityStoreMode, string> = {
+const MODE_LABELS: Record<IdentityStoreMode | "provided", string> = {
   indexeddb: "IndexedDB",
   encrypted: "stockage chiffré par phrase de passe",
   memory: "mémoire seulement — identité perdue à la fermeture",
+  provided: "fournie par l'application",
 };
 
 export default function App() {
-  const [node, setNode] = useState<Plexus | null>(null);
-  const [user, setUser] = useState<PlexusIdentity | null>(null);
+  const [mesh, setMesh] = useState<Mesh | null>(null);
   const [name, setName] = useState("");
-  const [mode, setMode] = useState<IdentityStoreMode | null>(null);
   const [passphrase, setPassphrase] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!node) return;
+    if (!mesh) return;
     // Retrait propre du lobby à la fermeture de l'onglet (au mieux : le lobby expire sinon).
-    const onPageHide = () => void node.leave();
+    const onPageHide = () => void mesh.close();
     window.addEventListener("pagehide", onPageHide);
-    const errors = node.onError.subscribe(({ context, error }) =>
+    const errors = mesh.diagnostics.errors.subscribe(({ context, error }) =>
       console.warn(`[plexus] ${context}`, error),
     );
     return () => {
       window.removeEventListener("pagehide", onPageHide);
       errors.unsubscribe();
     };
-  }, [node]);
+  }, [mesh]);
 
   const run = async (action: () => Promise<void>) => {
     setError(null);
@@ -59,27 +47,23 @@ export default function App() {
   };
 
   const joinWith = async (importFile?: File) => {
-    const users = await detectUserIdentityStore(passphrase || undefined);
+    let restore: { backup: unknown; passphrase: string } | undefined;
     if (importFile) {
       if (!passphrase) throw new Error("Saisis la phrase de passe de la sauvegarde");
-      const backup = JSON.parse(await importFile.text());
-      await users.store.save(await importIdentityBackup(backup, passphrase, { exportable: true }));
+      restore = { backup: JSON.parse(await importFile.text()), passphrase };
     }
-    const userIdentity = await loadOrCreateIdentity(users.store, { exportable: true });
-    const nodes = await detectTabIdentityStore(passphrase || undefined);
-    const identity = await loadOrCreateIdentity(nodes.store);
-    const displayName = nameFor(userIdentity.nodeId);
-    const n = new Plexus({
-      identity,
-      user: await createPlexusUser(userIdentity, identity, { name: displayName }),
-      beacon: createLocalBeacon(),
-      maxDirect: maxDirectFromUrl(),
+    const remembered = storedName();
+    // Clé utilisateur partagée par les onglets du navigateur, clé de nœud propre à l'onglet.
+    const m = await Plexus.connect(createLocalLobby(), {
+      profile: remembered ? { name: remembered } : {},
+      identity: { namespace: "plexus-demo", passphrase: passphrase || undefined },
+      restore,
+      limits: { maxDirect: maxDirectFromUrl() },
     });
-    await n.join();
-    setMode(users.mode);
-    setUser(userIdentity);
+    const displayName = remembered ?? `Architecte-${m.me.user.userId.slice(0, 4)}`;
+    if (!remembered) await m.me.user.setProfile({ name: displayName });
     setName(displayName);
-    setNode(n);
+    setMesh(m);
   };
 
   const onImport = (event: ChangeEvent<HTMLInputElement>) => {
@@ -90,33 +74,33 @@ export default function App() {
 
   const exportIdentity = () =>
     run(async () => {
-      if (!user) return;
+      if (!mesh) return;
       if (!passphrase) throw new Error("Saisis une phrase de passe pour chiffrer la sauvegarde");
-      const backup = await exportIdentityBackup(user, passphrase);
-      downloadJson(`plexus-user-${user.nodeId.slice(0, 8)}.json`, backup);
+      const backup = await mesh.me.user.exportBackup(passphrase);
+      downloadJson(`plexus-user-${mesh.me.user.userId.slice(0, 8)}.json`, backup);
       setStatus("Sauvegarde téléchargée");
     });
 
   const rename = () =>
     run(async () => {
-      if (!node || !user || !name.trim()) return;
-      await node.updateProfile(await signProfile(user, { name: name.trim() }));
+      if (!mesh || !name.trim()) return;
+      await mesh.me.user.setProfile({ name: name.trim() });
       rememberName(name.trim());
       setStatus("Profil signé et publié");
     });
 
   const ping = () =>
     run(async () => {
-      if (!node) return;
-      const reached = await node.broadcast({ type: "PING", body: { at: Date.now() } });
+      if (!mesh) return;
+      const reached = await mesh.broadcast("PING", { at: Date.now() });
       setStatus(
         `PING diffusé par ${reached} pair${reached > 1 ? "s" : ""} direct${reached > 1 ? "s" : ""}`,
       );
     });
 
   const leave = async () => {
-    await node?.leave();
-    setNode(null);
+    await mesh?.close();
+    setMesh(null);
     setStatus(null);
   };
 
@@ -132,15 +116,15 @@ export default function App() {
     </label>
   );
 
-  if (node) {
+  if (mesh) {
     return (
       <main>
         <h1>Plexus Demo (local)</h1>
         <p>
-          Utilisateur <code>{node.userId}</code> — stockage : {mode && MODE_LABELS[mode]} —{" "}
-          {user?.exportable ? "exportable" : "non exportable"}
+          Utilisateur <code>{mesh.me.user.userId}</code> — stockage :{" "}
+          {MODE_LABELS[mesh.storage.user]} — {mesh.me.user.holdsKey ? "clé détenue" : "clé absente"}
           <br />
-          Nœud de cet onglet <code>{node.nodeId}</code>
+          Nœud de cet onglet <code>{mesh.me.nodeId}</code>
         </p>
         <p>
           <label>
@@ -166,8 +150,8 @@ export default function App() {
           </button>
         </p>
         {error && <p role="alert">{error}</p>}
-        <ConstellationGraph node={node} />
-        <MessageLog node={node} />
+        <ConstellationGraph mesh={mesh} />
+        <MessageLog mesh={mesh} />
       </main>
     );
   }

@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import type { SignalMessage } from "../../src/beacon/BeaconProvider.js";
-import { MemoryBeacon } from "../../src/beacon/MemoryBeacon.js";
 import type { PlexusUser } from "../../src/identity/user.js";
+import type { SignalMessage } from "../../src/lobby/Lobby.js";
+import { MemoryLobby } from "../../src/lobby/MemoryLobby.js";
 
 const key = { kty: "EC" as const, crv: "P-256" as const, x: "x", y: "y" };
 /** Opaque pour le lobby : seuls les nœuds vérifient l'utilisateur. */
@@ -29,22 +29,22 @@ const signal = (to: string): SignalMessage => ({
   signature: "sig",
 });
 
-describe("MemoryBeacon", () => {
+describe("MemoryLobby", () => {
   it("announce puis list retourne la présence ; withdraw la retire", async () => {
-    const beacon = new MemoryBeacon();
-    await beacon.announce(presence);
-    assert.deepEqual(await beacon.list(), [presence]);
-    await beacon.withdraw("a");
-    assert.deepEqual(await beacon.list(), []);
+    const lobby = new MemoryLobby();
+    await lobby.announce(presence);
+    assert.deepEqual(await lobby.list(), [presence]);
+    await lobby.withdraw("a");
+    assert.deepEqual(await lobby.list(), []);
   });
 
   it("drainSignals retourne puis vide la boîte du destinataire", async () => {
-    const beacon = new MemoryBeacon();
-    await beacon.signal(signal("b"));
-    await beacon.signal(signal("b"));
-    await beacon.signal(signal("c"));
-    assert.equal((await beacon.drainSignals("b")).length, 2);
-    assert.deepEqual(await beacon.drainSignals("b"), []);
-    assert.equal((await beacon.drainSignals("c")).length, 1);
+    const lobby = new MemoryLobby();
+    await lobby.signal(signal("b"));
+    await lobby.signal(signal("b"));
+    await lobby.signal(signal("c"));
+    assert.equal((await lobby.drainSignals("b")).length, 2);
+    assert.deepEqual(await lobby.drainSignals("b"), []);
+    assert.equal((await lobby.drainSignals("c")).length, 1);
   });
 });

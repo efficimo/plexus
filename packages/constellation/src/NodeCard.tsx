@@ -1,10 +1,12 @@
-import type { PeerState, UserMetadata } from "@efficimo/plexus";
+import type { PeerStatus, UserMetadata } from "@efficimo/plexus";
+import { useObservableValue } from "./hooks/useObservableValue.js";
 import type { NodeCardProps } from "./types.js";
 
-const STATE_LABELS: Record<PeerState, string> = {
+const STATE_LABELS: Record<PeerStatus, string> = {
   connecting: "connexion…",
   connected: "connecté",
   routed: "relayé",
+  gone: "parti",
 };
 
 /** Nom publié dans le profil signé, à défaut le début du `userId`. */
@@ -12,20 +14,23 @@ export function displayName(userId: string, metadata: UserMetadata): string {
   return typeof metadata.name === "string" && metadata.name ? metadata.name : userId.slice(0, 8);
 }
 
-export function NodeCard({ entry, viaLabel, className }: NodeCardProps) {
+export function NodeCard({ peer, viaLabel, className }: NodeCardProps) {
+  const state = useObservableValue(peer.state);
+  const distance = useObservableValue(peer.distance);
+  const profile = useObservableValue(peer.user.profile);
   return (
-    <div className={className} data-state={entry.state}>
-      <strong title={`Utilisateur ${entry.userId}`}>
-        {displayName(entry.userId, entry.metadata)}
+    <div className={className} data-state={state}>
+      <strong title={`Utilisateur ${peer.user.userId}`}>
+        {displayName(peer.user.userId, profile)}
       </strong>{" "}
-      <code title="Nœud">{entry.nodeId.slice(0, 8)}</code> <span>{STATE_LABELS[entry.state]}</span>{" "}
+      <code title="Nœud">{peer.nodeId.slice(0, 8)}</code> <span>{STATE_LABELS[state]}</span>{" "}
       <span>
-        {entry.distance} saut{entry.distance > 1 ? "s" : ""}
+        {distance} saut{distance > 1 ? "s" : ""}
       </span>
-      {entry.via && (
+      {viaLabel && (
         <>
           {" "}
-          <span>via {viaLabel ?? <code>{entry.via.slice(0, 8)}</code>}</span>
+          <span>via {viaLabel}</span>
         </>
       )}
     </div>

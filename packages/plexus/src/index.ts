@@ -1,15 +1,45 @@
-export type { BeaconProvider, PresenceEntry, SignalMessage } from "./beacon/BeaconProvider.js";
-export type { HttpBeaconOptions } from "./beacon/HttpBeacon.js";
-export { HttpBeacon } from "./beacon/HttpBeacon.js";
-export { MemoryBeacon } from "./beacon/MemoryBeacon.js";
+export type { ConnectIdentityOptions, ConnectOptions } from "./api/connect.js";
+export type {
+  Me,
+  MeshNode,
+  Message,
+  MyUser,
+  Peer,
+  PeerStatus,
+  RequestOptions,
+  SendOptions,
+  User,
+} from "./api/handles.js";
+export type {
+  Diagnostics,
+  MeshOptions,
+  Recipient,
+  RequestHandler,
+  StorageModes,
+} from "./api/Mesh.js";
+export { Channel, Mesh, NO_HANDLER } from "./api/Mesh.js";
+export type { StandardSchema } from "./api/schema.js";
+export { PlexusValidationError } from "./api/schema.js";
 export {
-  PlexusBeaconError,
+  PlexusLobbyError,
   PlexusNoRouteError,
   PlexusRemoteError,
   PlexusStateError,
   PlexusTimeoutError,
 } from "./errors.js";
 export * from "./identity/index.js";
+export type { HttpLobbyOptions } from "./lobby/HttpLobby.js";
+export { HttpLobby } from "./lobby/HttpLobby.js";
+export type {
+  Lobby,
+  LobbyIntervals,
+  LobbyOptions,
+  PresenceEntry,
+  SignalMessage,
+} from "./lobby/Lobby.js";
+export { DEFAULT_LOBBY_INTERVALS } from "./lobby/Lobby.js";
+export { MemoryLobby } from "./lobby/MemoryLobby.js";
+export { MultiLobby } from "./lobby/MultiLobby.js";
 export type { ReadonlyObservable, ReadonlyObservableValue } from "./observable.js";
 export { Plexus } from "./Plexus.js";
 export { MemoryNetwork, MemoryTransport } from "./transport/MemoryTransport.js";

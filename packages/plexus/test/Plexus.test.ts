@@ -116,7 +116,7 @@ describe("Plexus (lobby et transport en mémoire)", () => {
     await waitFor(() => lost.includes(b.nodeId));
     assert.deepEqual(connectedIds(a), []);
     assert.deepEqual(
-      (await mesh.beacon.list()).map((entry) => entry.nodeId),
+      (await mesh.lobby.list()).map((entry) => entry.nodeId),
       [a.nodeId],
     );
     assert.equal(a.capacity.getValue().freeSlots, 8);
@@ -192,7 +192,7 @@ describe("Plexus — authentification", () => {
       freeSlots: 8,
       publishedAt: Date.now(),
     };
-    await mesh.beacon.announce({
+    await mesh.lobby.announce({
       ...entry,
       publicKey: attacker.publicKey,
       signature: await attacker.sign(
@@ -223,7 +223,7 @@ describe("Plexus — authentification", () => {
     const connecting: string[] = [];
     a.onPeerConnecting.subscribe(({ nodeId }) => connecting.push(nodeId));
     await a.join();
-    await mesh.beacon.signal({
+    await mesh.lobby.signal({
       from: victim.nodeId,
       fromInstanceId: "i",
       fromUser: await createPlexusUser(attacker, victim.nodeId, { name: "victime" }),

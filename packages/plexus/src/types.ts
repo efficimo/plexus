@@ -1,7 +1,7 @@
 import type * as z from "zod/mini";
-import type { BeaconProvider } from "./beacon/BeaconProvider.js";
 import type { PlexusIdentity, PublicKeyJwk } from "./identity/PlexusIdentity.js";
 import type { PlexusUser, UserMetadata } from "./identity/user.js";
+import type { Lobby } from "./lobby/Lobby.js";
 import type { PeerTransport } from "./transport/PeerTransport.js";
 import type {
   HopAttestationSchema,
@@ -73,19 +73,14 @@ export interface PlexusConfig {
    * (`createPlexusUser`). Le `userId` est l'empreinte de cette clé.
    */
   user: PlexusUser;
-  beacon: BeaconProvider;
+  /** Lobby d'amorçage (`HttpLobby.create`, `MemoryLobby.create`, `MultiLobby.create`…). Son rythme est dans ses options. */
+  lobby: Lobby;
   /** Fabrique de liens directs (défaut : `WebRtcTransport` avec `iceServers`). */
   transport?: PeerTransport;
   /** Serveurs ICE du `WebRtcTransport` par défaut. Ignoré si `transport` est fourni. */
   iceServers?: RTCIceServer[];
   /** Nombre maximal de connexions directes (défaut : 8). */
   maxDirect?: number;
-  /** Rafraîchissement de la présence dans le lobby (défaut : 20 s, sous le TTL du lobby). */
-  announceIntervalMs?: number;
-  /** Recherche de nouveaux pairs dans le lobby (défaut : 3 s). */
-  discoveryIntervalMs?: number;
-  /** Relève des signaux WebRTC adressés au nœud (défaut : 1 s). */
-  signalPollIntervalMs?: number;
   /** Abandon d'une connexion qui ne s'est pas ouverte à temps (défaut : 20 s). */
   connectTimeoutMs?: number;
   /** Attente avant de retenter un pair qui a refusé ou échoué (défaut : 30 s). */

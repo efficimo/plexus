@@ -1,6 +1,6 @@
-import type { Capacity, Plexus } from "@efficimo/plexus";
+import type { Capacity, Mesh } from "@efficimo/plexus";
 import { useObservableValue } from "./useObservableValue.js";
 
-export function useCapacity(plexus: Plexus): Capacity {
-  return useObservableValue(plexus.capacity);
+export function useCapacity(mesh: Mesh): Capacity {
+  return useObservableValue(mesh.diagnostics.capacity);
 }
