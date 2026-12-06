@@ -1,0 +1,47 @@
+# Feuille de route : briques prévues
+
+Ces briques existaient sous forme de classes vides (`gateway/`, `mesh/`, `connection/`), jamais
+branchées : `Plexus` fait déjà lui-même la présence au lobby et la découverte des pairs. Leurs
+notes de conception sont gardées ici ; le code viendra avec chaque fonctionnalité.
+
+## Gateway par navigateur (`GatewayManager`)
+
+Voir aussi « Plusieurs onglets » dans [la proposition d'API](./api-proposal.md).
+
+- Rôles d'onglet : `gateway`, `satellite`, `pending` ; échanges par `BroadcastChannel`.
+- À l'ouverture, diffuser `ANNOUNCE { tabId, timestamp }`.
+- Élection : le plus ancien `timestamp` l'emporte, départage par `tabId` lexicographique.
+- Le gateway diffuse un `GATEWAY_HEARTBEAT` périodique ; un satellite qui n'en reçoit plus au-delà
+  d'un délai relance l'élection.
+- Passation propre : `GATEWAY_CLOSING` avec un instantané de la table de routage ; passation
+  préventive sur `visibilitychange=hidden`.
+- Au redémarrage, recharger l'instantané (`localStorage`) pour pré-alimenter la table.
+
+## Topologie des liens directs (`TopologyController`)
+
+- `desiredDirect = hotCandidates ∪ diversityCandidates`.
+  - liens chauds : les `hotSlots` pairs avec qui l'on échange le plus (fenêtre glissante) ;
+  - diversité : un représentant par région topologique (nœuds groupés par `via`),
+    score = tailleRégion × 0,6 + (1 / latence) × 0,4.
+- À connecter : `desiredDirect \ currentDirect` → `DIRECT_PROPOSAL` ; à libérer :
+  `currentDirect \ desiredDirect`, avec hystérèse → `DIRECT_RELEASE`.
+- Ne jamais libérer un lien si les régions couvertes passent sous `minDiversity`.
+- Anti-spam : une proposition par paire et par fenêtre au plus.
+
+## Reprise des connexions (`ConnectionRecovery`)
+
+- Retenter les pairs perdus ou suspects de `desiredDirect`, par priorité : diversité, puis liens
+  chauds, puis les autres ; au plus `recoveryParallelism` tentatives WebRTC simultanées.
+- Backoff exponentiel plafonné ; état `lost` après `maxRetries` échecs.
+- Sonder un pair perdu par le maillage (`DIRECT_PROBE`) avant de rouvrir un lien.
+- Au retour de visibilité de l'onglet, marquer `suspected` les DataChannels non ouverts et
+  relancer la reprise.
+
+## Lobby (`LobbyController`, `LobbyObserver`)
+
+- Un seul `lobby.list()` par tick, partagé entre la vérification de sa propre présence et la
+  recherche de pairs.
+- Présence absente ou périmée → republier ; `freeSlots` divergents → mettre à jour ;
+  `freeSlots = 0` → se retirer ; erreur réseau → garder l'état, réessayer au tick suivant.
+- Découverte seulement s'il reste des places ; une libération de lien direct déclenche aussitôt
+  un cycle.
