@@ -153,6 +153,11 @@ export const StampsSchema = z.object({
   replyTo: z.optional(id()),
   /** Présent sur une réponse : la requête a échoué côté distant, `body` décrit l'erreur. */
   error: z.optional(z.boolean()),
+  /**
+   * Identifiant logique choisi par l'application : les copies d'un même envoi (même `dedupId`,
+   * même type, même utilisateur émetteur) ne sont livrées qu'une fois à chaque destinataire.
+   */
+  dedupId: z.optional(id()),
 });
 
 /** « J'ai reçu ce message de `from` » : signé par le relais `nodeId`. */

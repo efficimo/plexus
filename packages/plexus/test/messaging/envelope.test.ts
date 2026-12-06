@@ -6,7 +6,6 @@ import {
   attestHop,
   Fingerprints,
   MAX_AVOID,
-  SeenMessages,
   signEnvelope,
   verifyEnvelope,
   verifyHops,
@@ -164,15 +163,5 @@ describe("Attestations de saut", () => {
       hops: [{ ...viaR2.hops[0], publicKey: impostor.publicKey }, viaR2.hops[1]],
     };
     assert.equal(await verifyHops(swapped, r2.nodeId, fingerprints), undefined);
-  });
-
-  it("SeenMessages détecte un msgId déjà vu et reste borné", () => {
-    const seen = new SeenMessages(2);
-    assert.equal(seen.markIfNew("a"), true);
-    assert.equal(seen.markIfNew("a"), false);
-    seen.markIfNew("b");
-    seen.markIfNew("c");
-    assert.equal(seen.has("a"), false);
-    assert.equal(seen.has("c"), true);
   });
 });

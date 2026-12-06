@@ -111,7 +111,8 @@ export interface PlexusConfig {
  * - `unknownSender` : la clé fournie n'est pas celle de l'émetteur déclaré ;
  * - `badSignature` : signature de l'émetteur invalide ;
  * - `badRoute` : chaîne d'attestations des relais invalide ou incohérente avec le lien direct ;
- * - `badPayload` : message adressé dont le corps n'est pas chiffré, ou indéchiffrable.
+ * - `badPayload` : message adressé dont le corps n'est pas chiffré, ou indéchiffrable ;
+ * - `duplicate` : copie d'un message déjà livré (même `dedupId`, voir `Stamps`).
  */
 export type DropReason =
   | "loop"
@@ -121,7 +122,8 @@ export type DropReason =
   | "unknownSender"
   | "badSignature"
   | "badRoute"
-  | "badPayload";
+  | "badPayload"
+  | "duplicate";
 
 /** Pair candidat soumis à `PlexusConfig.acceptPeer`. Sa clé a déjà été vérifiée. */
 export interface PeerCandidate {

@@ -409,8 +409,10 @@ le maillage en mémoire.
   avait besoin pour garder sa sauvegarde. `inviteDevice` et `setProfile` relayé restent à l'étape
   6 ; sans la clé utilisateur, `setProfile` et `exportBackup` rejettent (`PlexusStateError`), et
   `me.user.holdsKey` permet de le savoir avant.
-- **`user.request` n'existe pas** (question ouverte) ; `user.send` écrit à tous ses nœuds
-  joignables. `peers` inclut mes autres nœuds, reconnaissables par `peer.user === mesh.me.user`.
+- **`user.request` interroge tous ses nœuds joignables, la première réponse gagne** ;
+  `user.send` écrit à tous ses nœuds joignables. Les copies d'un même envoi logique se
+  dédoublonnent par `dedupId` (option d'envoi signée) : une seule livraison par destinataire, une
+  requête copiée reçoit la réponse de la première. `peers` inclut mes autres nœuds, reconnaissables par `peer.user === mesh.me.user`.
 - **Requête sans handler** : rejet immédiat chez l'appelant, `PlexusRemoteError` de charge
   `{ error: "NO_HANDLER", type }`. Un seul handler par type (`handle` lève sinon).
 - **`mesh.storage`** indique où sont les clés (`indexeddb`, `encrypted`, `memory`, ou `provided`
@@ -420,8 +422,6 @@ le maillage en mémoire.
 
 ## Questions ouvertes
 
-- **`user.send` et `user.request`** : `send` vers tous les nœuds paraît évident ; pour une requête,
-  le nœud le plus proche, le plus récemment actif, ou le premier qui répond ?
 - **Onglets et requêtes** : faut-il laisser l'application choisir l'onglet qui traite une requête
   (par exemple l'onglet visible), plutôt que le plus ancien ?
 - **Appareil perdu** : sans révocation (limite déjà notée dans le modèle de menaces), un appareil

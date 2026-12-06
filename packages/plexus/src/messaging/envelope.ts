@@ -21,6 +21,8 @@ function headerFields(envelope: EnvelopeHeader): (string | number)[] {
     stamps.error ? 1 : 0,
     envelope.emitAt,
     JSON.stringify(envelope.avoid ?? []),
+    // Ajouté seulement s'il est présent : un message sans `dedupId` garde sa forme d'avant.
+    ...(stamps.dedupId !== undefined ? [stamps.dedupId] : []),
   ];
 }
 
@@ -169,26 +171,4 @@ export async function verifyHops(
   }
   if (previousNode !== linkPeer) return undefined;
   return envelope.hops.map((hop) => hop.nodeId);
-}
-
-/** Ensemble borné des `msgId` déjà traités, pour ignorer doublons et rejeux. */
-export class SeenMessages {
-  private readonly seen = new Set<string>();
-
-  constructor(private readonly maxEntries = 2_000) {}
-
-  has(msgId: string): boolean {
-    return this.seen.has(msgId);
-  }
-
-  /** Retourne `false` si le message a déjà été vu, sinon le marque et retourne `true`. */
-  markIfNew(msgId: string): boolean {
-    if (this.seen.has(msgId)) return false;
-    if (this.seen.size >= this.maxEntries) {
-      const oldest = this.seen.values().next().value;
-      if (oldest !== undefined) this.seen.delete(oldest);
-    }
-    this.seen.add(msgId);
-    return true;
-  }
 }

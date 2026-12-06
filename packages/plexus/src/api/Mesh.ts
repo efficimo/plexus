@@ -117,18 +117,29 @@ export class Mesh {
 
   /** Diffuse à tout le maillage, en clair. Retourne le nombre de pairs directs atteints. */
   broadcast(type: string, body?: unknown, options: SendOptions = {}): Promise<number> {
-    return this.plexus.broadcast({ type, body, avoid: options.avoid ?? this.avoid });
+    return this.plexus.broadcast({
+      type,
+      body,
+      avoid: options.avoid ?? this.avoid,
+      dedupId: options.dedupId,
+    });
   }
 
   /** Envoie à un pair, à tous les nœuds d'un utilisateur, ou à un `nodeId`. */
   send(to: Recipient, type: string, body?: unknown, options?: SendOptions): Promise<void> {
     if (typeof to !== "string") return to.send(type, body, options);
-    return this.plexus.send({ to, type, body, avoid: options?.avoid ?? this.avoid });
+    return this.plexus.send({
+      to,
+      type,
+      body,
+      avoid: options?.avoid ?? this.avoid,
+      dedupId: options?.dedupId,
+    });
   }
 
-  /** Requête à un pair ou à un `nodeId`. */
+  /** Requête à un pair, à un utilisateur (première réponse de ses nœuds), ou à un `nodeId`. */
   request<T = unknown>(
-    to: Peer | string,
+    to: Recipient,
     type: string,
     body?: unknown,
     options: RequestOptions = {},
@@ -140,6 +151,7 @@ export class Mesh {
       body,
       timeout: options.timeout,
       avoid: options.avoid ?? this.avoid,
+      dedupId: options.dedupId,
     });
   }
 
@@ -216,7 +228,7 @@ export class Channel<T = unknown> {
     return this.mesh.broadcast(this.name, body, options);
   }
 
-  request<R = unknown>(to: Peer | string, body: T, options?: RequestOptions): Promise<R> {
+  request<R = unknown>(to: Recipient, body: T, options?: RequestOptions): Promise<R> {
     return this.mesh.request<R>(to, this.name, body, options);
   }
 

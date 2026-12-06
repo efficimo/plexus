@@ -52,10 +52,13 @@ données.
   relais modifient. La clé utilisée est celle du pair direct, de l'annonce de route, ou celle que
   porte l'enveloppe si `from` en est l'empreinte. Un relais ne peut ni modifier un message ni
   parler au nom d'un autre. Seul le destinataire d'une requête peut y répondre.
-- **Anti-rejeu.** Un `msgId` déjà vu est ignoré (mémoire bornée à 2 000 messages) ; un horodatage
-  qui s'écarte de plus de `replayWindowMs` (5 min) de l'horloge locale est rejeté. Le `msgId`
-  n'est retenu qu'après vérification de la signature : une copie falsifiée ne bloque pas
-  l'authentique.
+- **Anti-rejeu.** Un horodatage qui s'écarte de plus de `replayWindowMs` (5 min) de l'horloge
+  locale est rejeté ; un `msgId` déjà vu est ignoré, et retenu jusqu'à `emitAt + replayWindowMs`.
+  Les deux contrôles se relaient sans trou : un rejeu est soit encore en mémoire, soit hors
+  fenêtre. La mémoire est plafonnée (100 000 entrées) ; un flot capable de la remplir dans la
+  fenêtre ferait oublier des `msgId` encore valides, ce que `onError` signale (contexte `dedup`).
+  Le `msgId` n'est retenu qu'après vérification de la signature : une copie falsifiée ne bloque
+  pas l'authentique. Le `dedupId` (copies d'un même envoi logique) est signé avec le message.
 - **Routes ancrées sur la destination.** Chaque nœud signe périodiquement une annonce de route
   avec un numéro de séquence croissant. Les relais la propagent sans pouvoir la modifier : ils ne
   peuvent ni inventer une destination, ni annoncer une route plus fraîche que ce que la
