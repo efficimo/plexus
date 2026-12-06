@@ -4,19 +4,51 @@ import {
   UserList,
   useObservableValue,
 } from "@efficimo/constellation";
-import { type DeviceInvite, type Mesh, Plexus, type StorageModes } from "@efficimo/plexus";
+import {
+  type DeviceInvite,
+  type Mesh,
+  type Peer,
+  Plexus,
+  type SignalMessage,
+  type StorageModes,
+} from "@efficimo/plexus";
 import { type ChangeEvent, useEffect, useState } from "react";
 import {
-  createLocalLobby,
+  createLobby,
   downloadJson,
   forgetInviteInUrl,
   inviteFromUrl,
   inviteLink,
+  lobbyUrl,
   maxDirectFromUrl,
   namespaceFromUrl,
+  rawNamespace,
   rememberName,
   storedName,
 } from "./config.js";
+import {
+  backFromUrl,
+  decodeSignal,
+  encodeSignal,
+  forgetSignalInUrl,
+  type LinkKind,
+  signalFromUrl,
+  signalLink,
+} from "./link.js";
+
+/** Une offre de lien en attente de sa réponse. */
+interface PendingLink {
+  url: string;
+  /** Ouvre l'offre dans ce navigateur, sous un autre jeu de clés : comme un autre navigateur. */
+  sameBrowserUrl: string;
+  expiresAt: number;
+  cancel: () => Promise<boolean>;
+}
+
+const peerName = (peer: Peer) => {
+  const name = peer.user.profile.getValue().name;
+  return typeof name === "string" && name ? name : peer.nodeId.slice(0, 8);
+};
 
 const MODE_LABELS: Record<StorageModes["user"], string> = {
   indexeddb: "IndexedDB",
@@ -35,6 +67,23 @@ export default function App() {
   const [invite, setInvite] = useState<DeviceInvite | null>(null);
   const [inviteCode, setInviteCode] = useState<string | null>(null);
   const pendingInvite = inviteFromUrl();
+  const [pendingSignal] = useState(signalFromUrl);
+  /** Qui invite, d'après l'offre du lien : non vérifié avant `acceptSignal`. */
+  const [inviter, setInviter] = useState<string | null>(null);
+  const [offerLink, setOfferLink] = useState<PendingLink | null>(null);
+  const [answerLink, setAnswerLink] = useState<string | null>(null);
+  const [pastedAnswer, setPastedAnswer] = useState("");
+
+  useEffect(() => {
+    if (pendingSignal?.kind !== "offer") return;
+    decodeSignal(pendingSignal.encoded).then(
+      (signal) => {
+        const name = (signal as SignalMessage).fromUser?.profile?.metadata?.name;
+        setInviter(typeof name === "string" ? name : "un nœud inconnu");
+      },
+      (err: Error) => setError(err.message),
+    );
+  }, [pendingSignal]);
 
   useEffect(() => {
     if (!mesh) return;
@@ -67,14 +116,16 @@ export default function App() {
     }
     const remembered = storedName();
     // Clé utilisateur et nœud partagés par les onglets du navigateur (un onglet porte le nœud).
-    const m = await Plexus.connect(createLocalLobby(), {
+    const options = {
       profile: remembered ? { name: remembered } : {},
       identity: { namespace: namespaceFromUrl(), passphrase: passphrase || undefined },
       restore,
       invite: restore ? undefined : pendingInvite,
       onInviteCode: setInviteCode,
       limits: { maxDirect: maxDirectFromUrl() },
-    });
+    };
+    const lobby = createLobby();
+    const m = await (lobby ? Plexus.connect(lobby, options) : Plexus.connect(options));
     if (pendingInvite) forgetInviteInUrl();
     const current = m.me.user.profile.getValue().name;
     // Appareil invité : le profil est celui de l'utilisateur, on ne le renomme pas.
@@ -86,7 +137,68 @@ export default function App() {
     setName(displayName);
     setInviteCode(null);
     setMesh(m);
+    if (pendingSignal) {
+      forgetSignalInUrl();
+      await acceptLink(m, pendingSignal.kind, pendingSignal.encoded);
+    }
   };
+
+  /** Une offre reçue : on y répond. Une réponse à notre offre : le lien s'ouvre. */
+  const acceptLink = async (m: Mesh, kind: LinkKind, encoded: string) => {
+    const accepted = await m.acceptSignal(await decodeSignal(encoded));
+    if (accepted.kind === "connected") {
+      setOfferLink(null);
+      setStatus(`Relié à ${peerName(accepted.peer)}`);
+      return;
+    }
+    if (kind !== "offer") throw new Error("Ce lien n'est pas une invitation");
+    const back = backFromUrl();
+    setAnswerLink(signalLink("answer", await encodeSignal(accepted.signal), { ns: back }));
+    setStatus(`Invitation de ${accepted.from.metadata.name ?? accepted.from.nodeId} acceptée`);
+    accepted.peer.then(
+      (peer) => {
+        setAnswerLink(null);
+        setStatus(`Relié à ${peerName(peer)}`);
+      },
+      (err: Error) => setError(`Lien non établi : ${err.message}`),
+    );
+  };
+
+  const inviteByLink = () =>
+    run(async () => {
+      if (!mesh) return;
+      await offerLink?.cancel();
+      const offer = await mesh.createOffer();
+      const encoded = await encodeSignal(offer.signal);
+      const ns = rawNamespace();
+      setOfferLink({
+        url: signalLink("offer", encoded),
+        sameBrowserUrl: signalLink("offer", encoded, {
+          ns: ns === "lien" ? "lien2" : "lien",
+          back: ns,
+        }),
+        expiresAt: offer.expiresAt,
+        cancel: offer.cancel,
+      });
+      offer.peer.then(
+        (peer) => {
+          setOfferLink((current) => (current?.expiresAt === offer.expiresAt ? null : current));
+          setStatus(`Relié à ${peerName(peer)}`);
+        },
+        (err: Error) => {
+          if (err.message !== "cancelled") setError(`Invitation par lien : ${err.message}`);
+        },
+      );
+    });
+
+  const applyPastedAnswer = () =>
+    run(async () => {
+      if (!mesh) return;
+      const link = signalFromUrl(pastedAnswer);
+      if (link?.kind !== "answer") throw new Error("Colle le lien de réponse reçu");
+      await acceptLink(mesh, "answer", link.encoded);
+      setPastedAnswer("");
+    });
 
   const createInvite = () =>
     run(async () => {
@@ -138,6 +250,8 @@ export default function App() {
     await mesh?.close();
     setMesh(null);
     setStatus(null);
+    setOfferLink(null);
+    setAnswerLink(null);
   };
 
   const passphraseField = (
@@ -155,8 +269,10 @@ export default function App() {
   if (mesh) {
     return (
       <main>
-        <h1>Plexus Demo (local)</h1>
+        <h1>Plexus Demo</h1>
         <p>
+          <LobbyLabel />
+          <br />
           Utilisateur <code>{mesh.me.user.userId}</code> — stockage :{" "}
           {MODE_LABELS[mesh.storage.user]} — {mesh.me.user.holdsKey ? "clé détenue" : "clé absente"}
           <br />
@@ -186,8 +302,57 @@ export default function App() {
           </button>{" "}
           <button type="button" onClick={createInvite}>
             Inviter un appareil
+          </button>{" "}
+          <button type="button" onClick={inviteByLink}>
+            Inviter par lien
           </button>
         </p>
+        {offerLink && (
+          <section>
+            <p>
+              Lien d'invitation, usage unique, valable jusqu'à{" "}
+              {new Date(offerLink.expiresAt).toLocaleTimeString()} :{" "}
+              <CopyLink url={offerLink.url} label="à envoyer" /> —{" "}
+              <a href={offerLink.sameBrowserUrl} target="_blank" rel="noreferrer">
+                l'ouvrir dans ce navigateur, comme un autre navigateur
+              </a>
+              <br />
+              <small>
+                Garde cet onglet ouvert. Le destinataire te renverra un lien de réponse : ouvre-le
+                dans ce navigateur, ou colle-le ici.
+              </small>
+            </p>
+            <p>
+              <input
+                placeholder="Lien de réponse"
+                value={pastedAnswer}
+                onChange={(event) => setPastedAnswer(event.target.value)}
+              />{" "}
+              <button type="button" onClick={applyPastedAnswer} disabled={!pastedAnswer}>
+                Ouvrir le lien
+              </button>{" "}
+              <button
+                type="button"
+                onClick={() =>
+                  run(async () => {
+                    await offerLink.cancel();
+                    setOfferLink(null);
+                  })
+                }
+              >
+                Annuler
+              </button>
+            </p>
+          </section>
+        )}
+        {answerLink && (
+          <p>
+            Renvoie ce lien de réponse à qui t'a invité :{" "}
+            <CopyLink url={answerLink} label="réponse" />
+            <br />
+            <small>Le lien s'ouvrira dès qu'il l'aura ouvert.</small>
+          </p>
+        )}
         {invite && (
           <p>
             Lien d'invitation, usage unique, valable jusqu'à{" "}
@@ -208,10 +373,26 @@ export default function App() {
 
   return (
     <main>
-      <h1>Plexus Demo (local)</h1>
+      <h1>Plexus Demo</h1>
       <p>
-        Le lobby tourne sur <code>localhost:3000</code> via Docker.
+        <LobbyLabel />
       </p>
+      {pendingSignal?.kind === "offer" && (
+        <p>
+          Invitation par lien
+          {inviter && (
+            <>
+              {" "}
+              de <strong>{inviter}</strong>
+            </>
+          )}{" "}
+          : rejoins la constellation pour l'accepter. Tu obtiendras un lien de réponse à lui
+          renvoyer.
+        </p>
+      )}
+      {pendingSignal?.kind === "answer" && (
+        <p>Réponse à ton invitation par lien : rejoins la constellation pour ouvrir le lien.</p>
+      )}
       <p>
         {passphraseField}
         <br />
@@ -250,4 +431,39 @@ function TabRoleLabel({ mesh }: { mesh: Mesh }) {
   return role === "gateway"
     ? "porté par cet onglet"
     : "porté par un autre onglet, cet onglet passe par lui";
+}
+
+function LobbyLabel() {
+  const url = lobbyUrl();
+  return url ? (
+    <>
+      Lobby : <code>{url}</code>
+    </>
+  ) : (
+    <>Sans lobby : les nœuds se relient par lien, puis se découvrent par le maillage.</>
+  );
+}
+
+/** Un lien à transmettre : à copier, ou à ouvrir. */
+function CopyLink({ url, label }: { url: string; label: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <>
+      <a href={url} target="_blank" rel="noreferrer">
+        {label}
+      </a>{" "}
+      <button
+        type="button"
+        onClick={() =>
+          navigator.clipboard.writeText(url).then(
+            () => setCopied(true),
+            () => setCopied(false),
+          )
+        }
+      >
+        {copied ? "Copié" : "Copier"}
+      </button>{" "}
+      <small>({url.length} caractères)</small>
+    </>
+  );
 }

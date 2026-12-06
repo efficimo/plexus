@@ -281,6 +281,20 @@ describe("Onglets : un nœud par navigateur", () => {
     await assert.rejects(cancelled.peer, /cancelled/);
   });
 
+  it("une offre créée dans l'onglet qui porte le nœud", async () => {
+    w = world();
+    const alice = await w.browser("alice");
+    const first = await alice.tab();
+    await alice.tab();
+    const carol = await w.alone("carol");
+    const offer = await first.createOffer();
+    const accepted = await carol.acceptSignal(JSON.parse(JSON.stringify(offer.signal)));
+    assert.equal(accepted.kind, "answer");
+    if (accepted.kind !== "answer") return;
+    await first.acceptSignal(JSON.parse(JSON.stringify(accepted.signal)));
+    assert.equal((await offer.peer).nodeId, carol.me.nodeId);
+  });
+
   it("une invitation créée dans un satellite lui est présentée", async () => {
     const { first, second } = await setup();
     const invite = await second.me.user.inviteDevice();

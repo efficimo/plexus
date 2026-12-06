@@ -1,7 +1,24 @@
 import { HttpLobby, type Lobby } from "@efficimo/plexus";
 
-export function createLocalLobby(): Lobby {
-  return HttpLobby.create(import.meta.env.VITE_LOBBY_URL ?? "http://localhost:3000");
+/**
+ * Le lobby de la démo : `VITE_LOBBY_URL`, ou le lobby local en développement. Sans lobby (build
+ * publié sans `VITE_LOBBY_URL`, ou `?lobby=none`), les nœuds se relient par lien.
+ */
+export function lobbyUrl(): string | undefined {
+  if (new URLSearchParams(location.search).get("lobby") === "none") return undefined;
+  return (
+    import.meta.env.VITE_LOBBY_URL || (import.meta.env.DEV ? "http://localhost:3000" : undefined)
+  );
+}
+
+export function createLobby(): Lobby | undefined {
+  const url = lobbyUrl();
+  return url ? HttpLobby.create(url) : undefined;
+}
+
+/** Le jeu de clés choisi par `?ns=…`, tel quel (sans le préfixe de `namespaceFromUrl`). */
+export function rawNamespace(): string | undefined {
+  return new URLSearchParams(location.search).get("ns") ?? undefined;
 }
 
 /** `?maxDirect=2` (par exemple) limite les liens directs, pour voir des nœuds joints par relais. */
