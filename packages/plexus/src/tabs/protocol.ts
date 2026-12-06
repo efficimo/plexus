@@ -10,7 +10,14 @@ import {
 } from "../errors.js";
 import type { PlexusUser, UserSummary } from "../identity/user.js";
 import type { ReadonlyObservableValue } from "../observable.js";
+import type { TypeRate } from "../rate/limits.js";
 import type { Capacity, MessageRoute, NodeEntry, Stamps, UserEntry } from "../types.js";
+
+/** Un type traité par un onglet : seul ou non, et sa limite de débit propre (`handle`). */
+export interface HandlerDeclaration {
+  exclusive: boolean;
+  rate?: TypeRate;
+}
 
 /** Rôle d'un onglet : il porte le nœud du navigateur (`gateway`), ou passe par lui. */
 export type TabRole = "gateway" | "satellite";
@@ -22,7 +29,7 @@ export interface TabLink {
    * Déclare que cet onglet traite les requêtes `type`. Lève `PlexusStateError` si un autre onglet
    * le traite déjà et que l'un des deux le veut seul (`exclusive`).
    */
-  register(type: string, options: { exclusive: boolean }): SubscriptionInterface;
+  register(type: string, options: HandlerDeclaration): SubscriptionInterface;
   /** Une invitation créée dans cet onglet : sa présentation lui sera remise. */
   claimInvite(secret: string, expiresAt: number): void;
 }
@@ -107,7 +114,7 @@ export type Operation = "send" | "broadcast" | "request" | "updateProfile";
 /** Satellite → gateway. */
 export type SatelliteFrame =
   | { kind: "hello"; from: string; startedAt: number }
-  | { kind: "handlers"; from: string; types: { type: string; exclusive: boolean }[] }
+  | { kind: "handlers"; from: string; types: ({ type: string } & HandlerDeclaration)[] }
   | { kind: "invite"; from: string; secret: string; expiresAt: number }
   | { kind: "op"; from: string; id: string; op: Operation; args: unknown }
   | { kind: "reply"; from: string; id: string; ok: boolean; body: unknown }

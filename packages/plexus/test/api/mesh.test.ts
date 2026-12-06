@@ -220,6 +220,22 @@ describe("Plexus.connect / Mesh", () => {
     });
   });
 
+  it("handle({ rate }) règle et annonce la limite du type, jusqu'au désabonnement", async () => {
+    w = world();
+    const bob = await w.connect("bob");
+    const announced = () =>
+      (
+        bob.plexus as unknown as { limiter: { announcedTypes(): Record<string, unknown> } }
+      ).limiter.announcedTypes();
+    const subscription = bob.handle("upload", () => 1, { rate: { messages: 2, burst: 4 } });
+    assert.deepEqual(announced(), { upload: { messages: 2, burst: 4 } });
+    assert.throws(() => bob.handle("bad", () => 1, { rate: { messages: -1 } }), TypeError);
+    // Refusé avant tout enregistrement : le type reste libre.
+    bob.handle("bad", () => 1).unsubscribe();
+    subscription.unsubscribe();
+    assert.deepEqual(announced(), {});
+  });
+
   it("valide les corps d'un canal et signale les invalides", async () => {
     w = world();
     const alice = await w.connect("alice");

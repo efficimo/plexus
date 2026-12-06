@@ -5,7 +5,7 @@ import { PlexusStateError } from "../errors.js";
 import type { PlexusUser } from "../identity/user.js";
 import type { Plexus } from "../Plexus.js";
 import type { Capacity, NodeEntry, UserEntry } from "../types.js";
-import type { TabLink, TabRole } from "./protocol.js";
+import type { HandlerDeclaration, TabLink, TabRole } from "./protocol.js";
 
 type Payload<K extends keyof MeshPort> = MeshPort[K] extends {
   subscribe(subscriber: (value: infer V) => void): unknown;
@@ -76,7 +76,7 @@ export class TabPort implements MeshPort {
   private subscriptions: SubscriptionInterface[] = [];
   private readonly handlers = new Map<
     string,
-    { exclusive: boolean; subscription?: SubscriptionInterface }
+    { declaration: HandlerDeclaration; subscription?: SubscriptionInterface }
   >();
   private readonly invites = new Map<string, number>();
   /** Le prochain port, attendu par les opérations demandées pendant une reprise. */
@@ -106,7 +106,7 @@ export class TabPort implements MeshPort {
     this.role$ = new ObservableValue<TabRole>(first.role);
     this.link = {
       role: this.role$,
-      register: (type, options) => this.register(type, options.exclusive),
+      register: (type, declaration) => this.register(type, declaration),
       claimInvite: (secret, expiresAt) => {
         this.invites.set(secret, expiresAt);
         this.current?.link.claimInvite(secret, expiresAt);
@@ -169,10 +169,10 @@ export class TabPort implements MeshPort {
     return this.next;
   }
 
-  private register(type: string, exclusive: boolean): SubscriptionInterface {
+  private register(type: string, declaration: HandlerDeclaration): SubscriptionInterface {
     // Pendant une reprise, rien à vérifier : le type sera déclaré au nouveau gateway.
-    const subscription = this.current?.link.register(type, { exclusive });
-    const entry = { exclusive, subscription };
+    const subscription = this.current?.link.register(type, declaration);
+    const entry = { declaration, subscription };
     this.handlers.set(type, entry);
     return {
       unsubscribe: () => {
@@ -206,7 +206,7 @@ export class TabPort implements MeshPort {
     ];
     for (const [type, entry] of this.handlers) {
       try {
-        entry.subscription = link.register(type, { exclusive: entry.exclusive });
+        entry.subscription = link.register(type, entry.declaration);
       } catch (error) {
         entry.subscription = undefined;
         this.onError.next({ context: `handle ${type}`, error });

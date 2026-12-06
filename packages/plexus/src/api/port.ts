@@ -1,4 +1,5 @@
 import type { Plexus } from "../Plexus.js";
+import type { TypeRate } from "../rate/limits.js";
 
 /**
  * Ce dont la façade (`Mesh`, poignées, appareils) a besoin d'un nœud. `Plexus` le fournit
@@ -24,4 +25,7 @@ export type MeshPort = Pick<
   | "request"
   | "join"
   | "leave"
->;
+> & {
+  /** Limites propres des types traités par ce nœud (`handle(…, { rate })`). Absent : ignorées. */
+  setTypeRates?(rates: Record<string, TypeRate>): void;
+};
