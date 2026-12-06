@@ -15,7 +15,8 @@
   ],
   "repository": {
     "type": "git",
-    "url": "https://github.com/efficimo/plexus.git"
+    "url": "git+https://github.com/efficimo/plexus.git",
+    "directory": "packages/plexus"
   },
   "bugs": {
     "url": "https://github.com/efficimo/plexus/issues"
@@ -37,6 +38,9 @@
   "files": [
     "dist"
   ],
+  "publishConfig": {
+    "access": "public"
+  },
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.test.json",

@@ -1,10 +1,18 @@
 name: Publish
 
+# Un tag par paquet : `plexus@0.1.0` publie @efficimo/plexus 0.1.0, `constellation@0.1.0`
+# publie @efficimo/constellation. Publication sans jeton (Trusted Publisher npm, OIDC), avec
+# provenance.
+
 on:
   push:
     tags:
       - "plexus@*"
       - "constellation@*"
+
+permissions:
+  id-token: write
+  contents: read
 
 jobs:
   publish:
@@ -12,28 +20,42 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      # Node 26 : son npm sait publier par OIDC, sans jeton.
       - uses: actions/setup-node@v7
         with:
-          node-version: 22
+          node-version: 26
           registry-url: https://registry.npmjs.org
           cache: npm
 
       - run: npm ci
 
-      - name: Verify
-        run: npm run lint && npm run typecheck && npm run test
+      - name: Package and version from the tag
+        id: tag
+        run: |
+          package="${GITHUB_REF_NAME%@*}"
+          version="${GITHUB_REF_NAME#*@}"
+          declared="$(node -p "require('./packages/${package}/package.json').version")"
+          if [ "$declared" != "$version" ]; then
+            echo "::error::Tag ${GITHUB_REF_NAME} but packages/${package}/package.json says ${declared}"
+            exit 1
+          fi
+          echo "package=${package}" >> "$GITHUB_OUTPUT"
 
-      - name: Copy LICENSE into the packages
-        run: cp LICENSE packages/plexus/LICENSE && cp LICENSE packages/constellation/LICENSE
+      - name: Lint
+        run: npm run lint
 
-      - name: Publish @efficimo/plexus
-        if: startsWith(github.ref_name, 'plexus@')
-        run: npm publish -w packages/plexus
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+      - name: Typecheck
+        run: npm run typecheck
 
-      - name: Publish @efficimo/constellation
-        if: startsWith(github.ref_name, 'constellation@')
-        run: npm publish -w packages/constellation
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+      - name: Test
+        run: npm run test
+
+      # Les deux paquets : constellation se type contre le build de plexus.
+      - name: Build
+        run: npm run build
+
+      - name: Copy LICENSE into the package
+        run: cp LICENSE "packages/${{ steps.tag.outputs.package }}/LICENSE"
+
+      - name: Publish
+        run: npm publish -w "packages/${{ steps.tag.outputs.package }}" --provenance

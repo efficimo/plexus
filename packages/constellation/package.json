@@ -14,7 +14,8 @@
   ],
   "repository": {
     "type": "git",
-    "url": "https://github.com/efficimo/plexus.git"
+    "url": "git+https://github.com/efficimo/plexus.git",
+    "directory": "packages/constellation"
   },
   "bugs": {
     "url": "https://github.com/efficimo/plexus/issues"
@@ -36,6 +37,9 @@
   "files": [
     "dist"
   ],
+  "publishConfig": {
+    "access": "public"
+  },
   "sideEffects": false,
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
