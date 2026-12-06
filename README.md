@@ -218,6 +218,36 @@ response twice — when the handler returns it, to catch your own bug, and when 
 caller, who must not trust the peer (`PlexusValidationError`). What leaves is only typed. Rejected
 bodies are also reported on `mesh.diagnostics.errors`, with the context `channel chat`.
 
+#### With one peer, or one user
+
+A peer or a user is a scope too: what it fixes disappears from the calls and from what is
+received. There is no `broadcast` where the recipient is fixed.
+
+```typescript
+peer.subscribe(({ type, body }) => …); // only what this node sends me, no `from`
+const withBob = peer.channel(Chat);
+await withBob.send({ text: "Hi" });
+withBob.subscribe(({ body }) => …); // neither `from` nor `type`
+const mine = await peer.channel(Search).request({ q: "plexus" }); // validated
+
+const bob = peer.user;
+bob.subscribe(({ from, type, body }) => …); // any of their nodes, also those joining later
+await bob.channel(Chat).send({ text: "On all your devices" });
+bob.channel(Chat).subscribe(({ from, body }) => …); // `from`: which of their nodes
+```
+
+| Scope             | `send` / `request` | `subscribe` receives   |
+| ----------------- | ------------------ | ---------------------- |
+| `mesh`            | `(to, type, body)` | `{ from, type, body }` |
+| `peer`            | `(type, body)`     | `{ type, body }`       |
+| `user`            | `(type, body)`     | `{ from, type, body }` |
+| `mesh.channel(C)` | `(to, body)`       | `{ from, body }`       |
+| `peer.channel(C)` | `(body)`           | `{ body }`             |
+| `user.channel(C)` | `(body)`           | `{ from, body }`       |
+
+Every received message also has `route`. Requests are answered by `mesh.handle` and
+`mesh.channel(C).handle`.
+
 ### Message errors: `subscribe(…).catch(…).finally(…)`
 
 Every `subscribe` — on `mesh`, a channel or a peer — and every `handle`

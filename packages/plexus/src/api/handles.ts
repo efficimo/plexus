@@ -6,6 +6,14 @@ import type { ReadonlyObservableValue } from "../observable.js";
 import type { TabRole } from "../tabs/protocol.js";
 import type { MessageRoute, NodeEntry, PeerState, UserEntry } from "../types.js";
 import {
+  type ChannelContract,
+  type ChannelDefaults,
+  type PeerChannel,
+  PinnedChannel,
+  subscribeShaped,
+  type UserChannel,
+} from "./channel.js";
+import {
   type DeviceInvite,
   DeviceRequest,
   type InviteOptions,
@@ -24,13 +32,27 @@ import {
 /** État d'un pair : celui de `NodeEntry`, plus `gone` une fois sorti du maillage. */
 export type PeerStatus = PeerState | "gone";
 
-/** Message reçu, tel que le voit l'application. */
-export interface Message<T = unknown> {
-  from: Peer;
-  type: string;
+/** Ce qu'a tout message reçu : son corps et son chemin. */
+export interface Received<T = unknown> {
   body: T;
   /** Chemin vérifié : relais traversés, nœuds à éviter demandés et ceux traversés quand même. */
   route: MessageRoute;
+}
+
+/** Message reçu sur `mesh` ou d'un utilisateur : rien n'est fixé, sauf l'utilisateur. */
+export interface Message<T = unknown> extends Received<T> {
+  from: Peer;
+  type: string;
+}
+
+/** Message reçu d'un pair (`peer.subscribe`) : le nœud est fixé, `from` disparaît. */
+export interface PeerMessage<T = unknown> extends Received<T> {
+  type: string;
+}
+
+/** Message reçu sur un canal (`mesh.channel`, `user.channel`) : le type est fixé. */
+export interface ChannelMessage<T = unknown> extends Received<T> {
+  from: Peer;
 }
 
 export interface SendOptions {
@@ -65,8 +87,13 @@ export interface Peer extends MeshNode {
    * Tout ce que ce pair m'envoie (hors requêtes, voir `Mesh.handle`). `.catch` reçoit ses messages
    * passés par un nœud à éviter (`crossed`) ; `.finally`, son départ du maillage (`gone`).
    */
-  subscribe(next: (message: Message) => void): MessageSubscription;
-  subscribe(observer: MessageObserver): MessageSubscription;
+  subscribe(next: (message: PeerMessage) => void): MessageSubscription<PeerMessage>;
+  subscribe(observer: MessageObserver<PeerMessage>): MessageSubscription<PeerMessage>;
+  /** Le canal d'un contrat avec ce pair : nœud et type fixés. */
+  channel<M, Q, R>(
+    contract: ChannelContract<M, Q, R>,
+    defaults?: ChannelDefaults,
+  ): PeerChannel<M, Q, R>;
   send(type: string, body?: unknown, options?: SendOptions): Promise<void>;
   request<T = unknown>(type: string, body?: unknown, options?: RequestOptions): Promise<T>;
 }
@@ -77,6 +104,17 @@ export interface User {
   readonly profile: ReadonlyObservableValue<UserMetadata>;
   /** Ses nœuds joignables (ce nœud exclu). */
   readonly nodes: ReadonlyObservableValue<Peer[]>;
+  /**
+   * Ce qu'envoie n'importe lequel de ses nœuds, y compris ceux qui le rejoignent ensuite ; `from`
+   * dit lequel. `.finally` : la fermeture du maillage.
+   */
+  subscribe(next: (message: Message) => void): MessageSubscription;
+  subscribe(observer: MessageObserver): MessageSubscription;
+  /** Le canal d'un contrat avec cet utilisateur : chacun de ses nœuds, type fixé. */
+  channel<M, Q, R>(
+    contract: ChannelContract<M, Q, R>,
+    defaults?: ChannelDefaults,
+  ): UserChannel<M, Q, R>;
   /** Écrit à tous ses nœuds joignables. */
   send(type: string, body?: unknown, options?: SendOptions): Promise<void>;
   /**
@@ -155,10 +193,32 @@ export class PeerHandle implements Peer {
     return this.directory.userFor(this.userId);
   }
 
-  subscribe(next: (message: Message) => void): MessageSubscription;
-  subscribe(observer: MessageObserver): MessageSubscription;
-  subscribe(arg: ((message: Message) => void) | MessageObserver): MessageSubscription {
-    return this.messages$.subscribe(arg);
+  subscribe(next: (message: PeerMessage) => void): MessageSubscription<PeerMessage>;
+  subscribe(observer: MessageObserver<PeerMessage>): MessageSubscription<PeerMessage>;
+  subscribe(
+    arg: ((message: PeerMessage) => void) | MessageObserver<PeerMessage>,
+  ): MessageSubscription<PeerMessage> {
+    return subscribeShaped(this.target(peerShape), this.directory.report, arg);
+  }
+
+  channel<M, Q, R>(
+    contract: ChannelContract<M, Q, R>,
+    defaults: ChannelDefaults = {},
+  ): PeerChannel<M, Q, R> {
+    return new PinnedChannel(
+      {
+        ...this.target(peerChannelShape),
+        send: this.send.bind(this),
+        request: this.request.bind(this),
+      },
+      contract as ChannelContract<unknown, unknown, unknown>,
+      defaults,
+      this.directory.report,
+    ) as unknown as PeerChannel<M, Q, R>;
+  }
+
+  private target(shape: (message: Message) => unknown) {
+    return { source: (observer: MessageObserver) => this.messages$.subscribe(observer), shape };
   }
 
   update(entry: NodeEntry): void {
@@ -198,9 +258,62 @@ export class UserHandle implements User {
   constructor(
     readonly userId: string,
     metadata: UserMetadata,
+    private readonly directory: Directory,
   ) {
     this.profile$ = new ObservableValue(metadata);
     this.profile = this.profile$;
+  }
+
+  subscribe(next: (message: Message) => void): MessageSubscription;
+  subscribe(observer: MessageObserver): MessageSubscription;
+  subscribe(arg: ((message: Message) => void) | MessageObserver): MessageSubscription {
+    return subscribeShaped(
+      this.target((message) => message),
+      this.directory.report,
+      arg,
+    );
+  }
+
+  channel<M, Q, R>(
+    contract: ChannelContract<M, Q, R>,
+    defaults: ChannelDefaults = {},
+  ): UserChannel<M, Q, R> {
+    return new PinnedChannel(
+      {
+        ...this.target(channelShape),
+        send: this.send.bind(this),
+        request: this.request.bind(this),
+      },
+      contract as ChannelContract<unknown, unknown, unknown>,
+      defaults,
+      this.directory.report,
+    ) as unknown as UserChannel<M, Q, R>;
+  }
+
+  /** Les messages de `mesh` dont l'émetteur est l'un de ses nœuds, présents ou à venir. */
+  private target(shape: (message: Message) => unknown) {
+    return {
+      source: (observer: MessageObserver) =>
+        subscribeShaped<Message>(
+          {
+            source: (upstream) => this.directory.feed.subscribe(upstream),
+            shape: (message) => message,
+          },
+          this.directory.report,
+          {
+            next: (message) => {
+              if (message.from.user.userId === this.userId) observer.next?.(message);
+            },
+            error: (error) => {
+              if (error.kind !== "dropped" && error.message.from.user.userId === this.userId) {
+                observer.error?.(error);
+              }
+            },
+            complete: () => observer.complete?.(),
+          },
+        ),
+      shape,
+    };
   }
 
   update(metadata: UserMetadata, nodes: Peer[]): void {
@@ -224,10 +337,11 @@ export class MyUserHandle extends UserHandle implements MyUser {
   constructor(
     userId: string,
     metadata: UserMetadata,
+    directory: Directory,
     private readonly port: MeshPort,
     private readonly keyHolder?: KeyHolder,
   ) {
-    super(userId, metadata);
+    super(userId, metadata, directory);
     keyHolder?.profiles.subscribe((profile) => setIfChanged(this.profile$, profile.metadata));
   }
 
@@ -294,8 +408,10 @@ export class Directory {
     keyHolder?: KeyHolder,
     /** Où signaler l'exception d'un abonné. */
     readonly report: Report = () => undefined,
+    /** Tous les messages reçus (`mesh.subscribe`) : la source des portées d'un utilisateur. */
+    readonly feed: MessageFeed = new MessageFeed(report),
   ) {
-    this.myUser = new MyUserHandle(port.userId, port.user.profile.metadata, port, keyHolder);
+    this.myUser = new MyUserHandle(port.userId, port.user.profile.metadata, this, port, keyHolder);
     this.me = { nodeId: port.nodeId, user: this.myUser, role };
     this.subscriptions = [
       port.nodes.subscribe(() => this.reconcile()),
@@ -307,7 +423,7 @@ export class Directory {
     if (userId === this.myUser.userId) return this.myUser;
     let handle = this.userHandles.get(userId);
     if (!handle) {
-      handle = new UserHandle(userId, {});
+      handle = new UserHandle(userId, {}, this);
       this.userHandles.set(userId, handle);
     }
     return handle;
@@ -371,3 +487,7 @@ export class Directory {
     if (ids(this.users$.getValue()) !== ids(users)) this.users$.next(users);
   }
 }
+
+const peerShape = ({ type, body, route }: Message) => ({ type, body, route });
+const peerChannelShape = ({ body, route }: Message) => ({ body, route });
+const channelShape = ({ from, body, route }: Message) => ({ from, body, route });

@@ -1,13 +1,13 @@
-import type { Message, RequestOptions, SendOptions } from "./handles.js";
-import type { HandleOptions, Mesh, Recipient, RequestHandler } from "./Mesh.js";
+import type { ChannelMessage, Message, Received, RequestOptions, SendOptions } from "./handles.js";
+import type { HandleOptions, Mesh, Recipient } from "./Mesh.js";
 import { PlexusValidationError, type StandardSchema, validate } from "./schema.js";
 import {
+  derive,
   type MessageError,
   type MessageObserver,
   type MessageSubscription,
-  observerOf,
   type Report,
-  Subscription,
+  reshape,
 } from "./stream.js";
 
 /**
@@ -64,22 +64,29 @@ export function defineChannel(
   return Object.freeze({ name, schemas: Object.freeze({ ...schemas }) });
 }
 
-/** Options d'envoi par défaut d'un canal (`mesh.channel(C, defaults)`), remplacées par appel. */
+/** Options d'envoi par défaut d'un canal (`x.channel(C, defaults)`), remplacées par appel. */
 export type ChannelDefaults = RequestOptions;
 
-/** Les méthodes de la forme `message` : envoyer, diffuser, s'abonner. */
-export interface MessageMethods<M> {
-  send(to: Recipient, body: M, options?: SendOptions): Promise<void>;
-  broadcast(body: M, options?: SendOptions): Promise<number>;
-  /**
-   * Les messages de ce canal, au corps validé. `.catch` reçoit ceux que le schéma refuse
-   * (`invalid`), ceux passés par un nœud à éviter (`crossed`) et ceux abandonnés (`dropped`).
-   */
-  subscribe(next: (message: Message<M>) => void): MessageSubscription<M>;
-  subscribe(observer: MessageObserver<M>): MessageSubscription<M>;
+/** S'abonner aux messages d'une portée : une fonction ou un observateur. */
+export interface Subscribe<T> {
+  subscribe(next: (message: T) => void): MessageSubscription<T>;
+  subscribe(observer: MessageObserver<T>): MessageSubscription<T>;
 }
 
-/** Les méthodes de la forme `request` : demander, répondre. */
+/**
+ * La forme `message` sur `mesh` : envoyer, diffuser, s'abonner. `subscribe` reçoit les messages
+ * au corps validé ; `.catch`, ceux que le schéma refuse (`invalid`), ceux passés par un nœud à
+ * éviter (`crossed`) et ceux abandonnés (`dropped`).
+ */
+export interface MessageMethods<M> extends Subscribe<ChannelMessage<M>> {
+  send(to: Recipient, body: M, options?: SendOptions): Promise<void>;
+  broadcast(body: M, options?: SendOptions): Promise<number>;
+}
+
+/** Traite une requête d'un canal : la valeur retournée répond, après validation. */
+export type ChannelHandler<Q, R> = (request: ChannelMessage<Q>) => R | Promise<R>;
+
+/** La forme `request` sur `mesh` : demander, répondre. */
 export interface RequestMethods<Q, R> {
   /** La réponse est validée à l'arrivée : refusée, `PlexusValidationError`. */
   request(to: Recipient, body: Q, options?: RequestOptions): Promise<R>;
@@ -88,33 +95,129 @@ export interface RequestMethods<Q, R> {
    * arrive dans `.catch` (`invalid`) ; une réponse refusée, ou une exception du handler, la fait
    * échouer et arrive dans `.catch` (`handler`).
    */
-  handle(handler: RequestHandler<Q, R>, options?: HandleOptions): MessageSubscription<Q>;
+  handle(
+    handler: ChannelHandler<Q, R>,
+    options?: HandleOptions,
+  ): MessageSubscription<ChannelMessage<Q>>;
 }
 
-/** Un canal ouvert sur un contrat : le type est fixé ; seules ses formes ouvertes ont des méthodes. */
-export type Channel<M = never, Q = never, R = unknown> = { readonly name: string } & ([M] extends [
-  never,
-]
-  ? unknown
-  : MessageMethods<M>) &
-  ([Q] extends [never] ? unknown : RequestMethods<Q, R>);
+/** Les formes d'un canal dont le destinataire est fixé (un pair, un utilisateur). */
+export interface PinnedMessageMethods<M, T> extends Subscribe<T> {
+  send(body: M, options?: SendOptions): Promise<void>;
+}
+
+export interface PinnedRequestMethods<Q, R> {
+  /** La réponse est validée à l'arrivée : refusée, `PlexusValidationError`. */
+  request(body: Q, options?: RequestOptions): Promise<R>;
+}
+
+type Open<X, Methods> = [X] extends [never] ? unknown : Methods;
+
+/** Un canal sur `mesh` : le type est fixé ; seules ses formes ouvertes ont des méthodes. */
+export type Channel<M = never, Q = never, R = unknown> = { readonly name: string } & Open<
+  M,
+  MessageMethods<M>
+> &
+  Open<Q, RequestMethods<Q, R>>;
 
 /**
- * La portée d'un canal sur `mesh`. Sur le réseau, rien ne change : `stamps.type` vaut le nom du
- * contrat. Ce qui arrive est validé par ses schémas ; ce qui part ne l'est pas (le typage suffit),
- * sauf la réponse d'un handler, validée avant de partir.
+ * Un canal avec un pair (`peer.channel(C)`) : nœud et type fixés, les messages reçus n'ont ni
+ * `from` ni `type`. Pas de `broadcast` : il irait à tout le maillage.
+ */
+export type PeerChannel<M = never, Q = never, R = unknown> = { readonly name: string } & Open<
+  M,
+  PinnedMessageMethods<M, Received<M>>
+> &
+  Open<Q, PinnedRequestMethods<Q, R>>;
+
+/**
+ * Un canal avec un utilisateur (`user.channel(C)`) : `send` écrit à chacun de ses nœuds,
+ * `request` prend la première réponse ; `from` dit lequel de ses nœuds a écrit.
+ */
+export type UserChannel<M = never, Q = never, R = unknown> = { readonly name: string } & Open<
+  M,
+  PinnedMessageMethods<M, ChannelMessage<M>>
+> &
+  Open<Q, PinnedRequestMethods<Q, R>>;
+
+/** Les contrats, une fois leurs types effacés : ce que manipulent les portées. */
+type AnyContract = ChannelContract<unknown, unknown, unknown>;
+
+/** Ce qu'une portée sait faire sans le type : la source de ses messages et leurs destinataires. */
+interface ChannelTarget {
+  /** Les messages (au format de `mesh`) de la portée, avant filtre sur le type. */
+  source(observer: MessageObserver<Message>): MessageSubscription<Message>;
+  /** Le message reçu, à la forme de la portée. */
+  shape(message: Message): unknown;
+}
+
+/** S'abonner aux messages d'un canal : filtre sur le nom, validation, forme de la portée. */
+function subscribeChannel(
+  contract: AnyContract,
+  target: ChannelTarget,
+  report: Report,
+  arg: ((message: unknown) => void) | MessageObserver<unknown>,
+): MessageSubscription<unknown> {
+  const { name } = contract;
+  const schema = contract.schemas.message;
+  return derive<Message, unknown>(
+    (observer) => target.source(observer),
+    arg,
+    report,
+    (scope) => ({
+      next: (message) => {
+        if (message.type !== name) return;
+        const checked = schema ? withBody(message, validate(schema, message.body)) : message;
+        Promise.resolve(checked).then(
+          (valid) => {
+            const shaped = target.shape(valid);
+            scope.next(shaped);
+            if (valid.route.crossed.length > 0) {
+              scope.fail({ kind: "crossed", message: shaped, crossed: valid.route.crossed });
+            }
+          },
+          (error) => {
+            report(`channel ${name}`, error);
+            if (error instanceof PlexusValidationError) {
+              scope.fail({ kind: "invalid", message: target.shape(message), issues: error.issues });
+            }
+          },
+        );
+      },
+      error: (error) => {
+        // Les `crossed` sont signalés après validation ; un `dropped` n'a pas d'émetteur vérifié.
+        if (error.kind === "dropped" && error.type === name) scope.fail(error);
+      },
+    }),
+  );
+}
+
+async function validated(contract: AnyContract, response: Promise<unknown>): Promise<unknown> {
+  const schema = contract.schemas.response;
+  return schema ? validate(schema, await response) : response;
+}
+
+/**
+ * Un canal sur `mesh`. Sur le réseau, rien ne change : `stamps.type` vaut le nom du contrat. Ce
+ * qui arrive est validé par ses schémas ; ce qui part ne l'est pas (le typage suffit), sauf la
+ * réponse d'un handler, validée avant de partir.
  * @internal
  */
 export class MeshChannel {
   readonly name: string;
+  private readonly target: ChannelTarget;
 
   constructor(
     private readonly mesh: Mesh,
-    private readonly contract: ChannelContract<unknown, unknown, unknown>,
+    private readonly contract: AnyContract,
     private readonly defaults: ChannelDefaults,
     private readonly report: Report,
   ) {
     this.name = contract.name;
+    this.target = {
+      source: (observer) => mesh.subscribe(observer),
+      shape: ({ from, body, route }) => ({ from, body, route }),
+    };
   }
 
   send(to: Recipient, body: unknown, options?: SendOptions): Promise<void> {
@@ -125,59 +228,89 @@ export class MeshChannel {
     return this.mesh.broadcast(this.name, body, { ...this.defaults, ...options });
   }
 
-  async request(to: Recipient, body: unknown, options?: RequestOptions): Promise<unknown> {
-    const response = await this.mesh.request(to, this.name, body, {
-      ...this.defaults,
-      ...options,
-    });
-    const schema = this.contract.schemas.response;
-    return schema ? validate(schema, response) : response;
+  request(to: Recipient, body: unknown, options?: RequestOptions): Promise<unknown> {
+    const options_ = { ...this.defaults, ...options };
+    return validated(this.contract, this.mesh.request(to, this.name, body, options_));
   }
 
-  handle(handler: RequestHandler, options?: HandleOptions): MessageSubscription {
+  handle(
+    handler: ChannelHandler<unknown, unknown>,
+    options?: HandleOptions,
+  ): MessageSubscription<unknown> {
     const { request, response } = this.contract.schemas;
-    return this.mesh.register(this.name, handler, options ?? {}, {
-      ...(request && { parse: (message) => withBody(message, validate(request, message.body)) }),
-      ...(response && { check: (value) => validate(response, value) }),
-    });
+    return this.mesh.register(
+      this.name,
+      ({ from, body, route }) => handler({ from, body, route }),
+      options ?? {},
+      {
+        ...(request && { parse: (message) => withBody(message, validate(request, message.body)) }),
+        ...(response && { check: (value) => validate(response, value) }),
+      },
+    ) as MessageSubscription<unknown>;
   }
 
-  subscribe(arg: ((message: Message) => void) | MessageObserver): MessageSubscription {
-    const { name, report } = this;
-    const schema = this.contract.schemas.message;
-    let upstream: MessageSubscription | undefined;
-    const subscription: Subscription = new Subscription(
-      observerOf(arg),
-      () => upstream?.unsubscribe(),
-      report,
-    );
-    upstream = this.mesh.subscribe({
-      next: (message) => {
-        if (message.type !== name) return;
-        const parsed = schema ? withBody(message, validate(schema, message.body)) : message;
-        Promise.resolve(parsed).then(
-          (valid) => {
-            subscription.next(valid);
-            const crossed = crossedError(valid);
-            if (crossed) subscription.fail(crossed);
-          },
-          (error) => {
-            report(`channel ${name}`, error);
-            if (error instanceof PlexusValidationError) {
-              subscription.fail({ kind: "invalid", message, issues: error.issues });
-            }
-          },
-        );
-      },
-      error: (error) => {
-        if (error.kind === "dropped" && error.type === name) subscription.fail(error);
-      },
-      complete: () => subscription.unsubscribe(),
-    });
-    // Flux déjà terminé : `complete` est passé avant que `upstream` soit connu.
-    if (subscription.closed) upstream.unsubscribe();
-    return subscription;
+  subscribe(
+    arg: ((message: unknown) => void) | MessageObserver<unknown>,
+  ): MessageSubscription<unknown> {
+    return subscribeChannel(this.contract, this.target, this.report, arg);
   }
+}
+
+/** Ce qu'un canal au destinataire fixé demande à sa poignée (pair ou utilisateur). */
+export interface PinnedTarget extends ChannelTarget {
+  send(type: string, body: unknown, options: SendOptions): Promise<void>;
+  request(type: string, body: unknown, options: RequestOptions): Promise<unknown>;
+}
+
+/**
+ * Un canal dont le destinataire est fixé : un pair (`peer.channel`) ou un utilisateur
+ * (`user.channel`). Mêmes règles de validation que sur `mesh`.
+ * @internal
+ */
+export class PinnedChannel {
+  readonly name: string;
+
+  constructor(
+    private readonly target: PinnedTarget,
+    private readonly contract: AnyContract,
+    private readonly defaults: ChannelDefaults,
+    private readonly report: Report,
+  ) {
+    this.name = contract.name;
+  }
+
+  send(body: unknown, options?: SendOptions): Promise<void> {
+    return this.target.send(this.name, body, { ...this.defaults, ...options });
+  }
+
+  request(body: unknown, options?: RequestOptions): Promise<unknown> {
+    const options_ = { ...this.defaults, ...options };
+    return validated(this.contract, this.target.request(this.name, body, options_));
+  }
+
+  subscribe(
+    arg: ((message: unknown) => void) | MessageObserver<unknown>,
+  ): MessageSubscription<unknown> {
+    return subscribeChannel(this.contract, this.target, this.report, arg);
+  }
+}
+
+/** Une portée sans type, au destinataire fixé : ses messages, à sa forme. */
+export function subscribeShaped<T>(
+  target: ChannelTarget,
+  report: Report,
+  arg: ((message: T) => void) | MessageObserver<T>,
+): MessageSubscription<T> {
+  const shape = (message: Message) => target.shape(message) as T;
+  return derive<Message, T>(
+    (observer) => target.source(observer),
+    arg,
+    report,
+    (scope) => ({
+      next: (message) => scope.next(shape(message)),
+      error: (error) => scope.fail(reshape(error, shape)),
+    }),
+  );
 }
 
 async function withBody(message: Message, body: Promise<unknown>): Promise<Message> {
@@ -185,7 +318,9 @@ async function withBody(message: Message, body: Promise<unknown>): Promise<Messa
 }
 
 /** `crossed` si le message est passé par des nœuds que son émetteur demandait d'éviter. */
-export function crossedError<T>(message: Message<T>): MessageError<T> | undefined {
+export function crossedError<M extends { route: Message["route"] }>(
+  message: M,
+): MessageError<M> | undefined {
   const { crossed } = message.route;
   return crossed.length > 0 ? { kind: "crossed", message, crossed } : undefined;
 }
