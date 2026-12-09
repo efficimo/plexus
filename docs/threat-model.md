@@ -103,7 +103,7 @@ Défenses (la 3 est en place, les autres sont prévues) :
 
 1. **Accusés de réception signés de bout en bout.** Le destinataire renvoie un ACK signé avec sa clé
    et lié au `msgId`. Aucun relais ne peut le forger. Sans ACK dans le délai, l'expéditeur sait que
-   la route a perdu le message.
+   la route a perdu le message. Conception : [accusés de réception](./ack.md).
 2. **Réputation locale des voisins.** Chaque nœud note ses voisins directs d'après **ses propres
    observations** : taux d'ACK obtenus par les routes qui passent par eux, latence mesurée. Un
    voisin dont le score passe sous un seuil n'est plus utilisé comme relais, puis est déconnecté.
