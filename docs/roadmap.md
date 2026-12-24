@@ -64,3 +64,4 @@ Conception : [link-join.md](./link-join.md). Le lobby, le maillage et un lien pa
 deviennent trois porteurs d'un même signal, traité par un seul automate de connexion : le lobby
 devient facultatif. Découpée en quatre PR : sessions et porteurs ; porteur maillage et lobby
 facultatif ; porteur applicatif (offre et réponse transportées par l'application) ; démo.
+Complétée par deux formats d'invitation compacts, `signed` et `minimal` (section 8).

@@ -20,7 +20,6 @@ import {
   UserVerifier,
 } from "./identity/user.js";
 import {
-  type AddressedSignal,
   DEFAULT_LOBBY_INTERVALS,
   type Lobby,
   type PresenceEntry,
@@ -43,6 +42,7 @@ import { SendPacer } from "./rate/pacer.js";
 import { AdvertVerifier, createAdvert, type RouteAdvert } from "./routing/advert.js";
 import { type RouteOffer, Router } from "./routing/Router.js";
 import { Scheduler } from "./scheduler/Scheduler.js";
+import { MalformedSignal } from "./signaling/bytes.js";
 import {
   AppCarrier,
   type Candidate,
@@ -50,11 +50,33 @@ import {
   MeshCarrier,
   type SignalCarrier,
 } from "./signaling/carrier.js";
-import { type Session, Sessions } from "./signaling/sessions.js";
+import {
+  assertReady,
+  LinkFrames,
+  type LinkRole,
+  present,
+  READY,
+  recognize,
+  type Transcript,
+} from "./signaling/identify.js";
+import {
+  assertFresh,
+  decodeInvitation,
+  encodeMinimalAnswer,
+  encodeMinimalOffer,
+  encodeSigned,
+  type MinimalAnswer,
+  type MinimalOffer,
+  offerTag,
+  type SignedSignal,
+  verifySigned,
+} from "./signaling/invitation.js";
+import { type Remote, type Session, Sessions } from "./signaling/sessions.js";
 import type { PeerLink, PeerTransport } from "./transport/PeerTransport.js";
 import { WebRtcTransport } from "./transport/WebRtcTransport.js";
 import type {
   AcceptedSignal,
+  AcceptSignalOptions,
   Capacity,
   CreatedOffer,
   CreateOfferOptions,
@@ -157,7 +179,7 @@ const SIGNAL_WINDOW_MS = 10_000;
 /** Validité par défaut, et maximale, d'une offre remise à l'application. */
 const DEFAULT_OFFER_TTL_MS = 10 * 60_000;
 const MAX_OFFER_TTL_MS = 60 * 60_000;
-/** Offres remises à l'application et pas encore répondues, au plus. */
+/** Offres remises à l'application et pas encore répondues, au plus ; de même pour les réponses. */
 const MAX_APP_OFFERS = 8;
 /** Une récidive : `MAX_LINK_STRIKES` secondes de dépassement de la limite par lien dans la fenêtre. */
 const MAX_LINK_STRIKES = 3;
@@ -166,6 +188,21 @@ const STRIKE_WINDOW_MS = 60_000;
 const LIMITS_ANSWER_MS = 5 * 60_000;
 /** Sans réponse à `plexus:limits`, la question est reposée après ce délai. */
 const LIMITS_RETRY_MS = 30_000;
+
+/** Une offre reçue, quel que soit son porteur. */
+type IncomingOffer = Pick<
+  SignalMessage,
+  "from" | "fromInstanceId" | "fromUser" | "publicKey" | "sessionId" | "sdp"
+>;
+
+/** Ce qu'il faut pour répondre à une offre par le chemin qui l'a apportée. */
+interface OfferReply {
+  carrier: Session["carrier"];
+  /** Délai laissé au lien pour s'ouvrir. */
+  deadline: number;
+  answer(sdp: string): Promise<void>;
+  reject(): Promise<void>;
+}
 
 /** Une requête reçue garde sa place parmi les requêtes en cours au plus ce temps. */
 const REQUEST_SLOT_MS = 60_000;
@@ -818,57 +855,54 @@ export class Plexus {
 
   /** Un signal arrivé par `carrier` : validé, authentifié, puis traité selon son type. */
   private async receiveSignal(raw: unknown, carrier: SignalCarrier): Promise<void> {
-    let message: AddressedSignal | undefined;
+    let message: SignalMessage | undefined;
     try {
-      message = await this.checkSignal(raw, true);
+      message = await this.checkSignal(raw);
     } catch (error) {
       this.error$.next({ context: "signal", error });
       return;
     }
     if (!message) return;
-    if (message.kind === "offer") void this.handleOffer(message, carrier);
+    if (message.kind === "offer") void this.answerOffer(message, carrier);
     else if (message.kind === "answer") void this.handleAnswer(message);
     else this.handleReject(message);
   }
 
   /**
-   * Valide et authentifie un signal. Lève une erreur s'il est mal formé, expiré ou non
-   * authentique ; rend `undefined` s'il ne concerne pas ce nœud. Le lobby et le maillage ne portent
-   * que des signaux adressés (`addressed`) ; l'application, aussi une offre sans destinataire.
+   * Valide et authentifie un signal du lobby ou du maillage. Lève une erreur s'il est mal formé ou
+   * non authentique ; rend `undefined` s'il ne concerne pas ce nœud.
    */
-  private async checkSignal(raw: unknown, addressed: true): Promise<AddressedSignal | undefined>;
-  private async checkSignal(raw: unknown, addressed: boolean): Promise<SignalMessage | undefined>;
-  private async checkSignal(raw: unknown, addressed: boolean): Promise<SignalMessage | undefined> {
+  private async checkSignal(raw: unknown): Promise<SignalMessage | undefined> {
     const parsed = SignalMessageSchema.safeParse(raw);
-    if (!parsed.success) {
-      throw new Error(`Malformed signal: ${z.prettifyError(parsed.error)}`);
-    }
+    if (!parsed.success) throw new MalformedSignal(z.prettifyError(parsed.error));
     const message = parsed.data;
-    if (message.from === this.nodeId) return undefined;
-    if (
-      message.to === undefined ? addressed || message.kind !== "offer" : message.to !== this.nodeId
-    ) {
-      return undefined;
-    }
+    if (message.from === this.nodeId || message.to !== this.nodeId) return undefined;
     if (
       !(await isAuthenticSignal(message)) ||
       !(await this.userVerifier.verify(message.fromUser, message.from))
     ) {
       throw new Error(`Rejected unauthenticated signal claiming to come from ${message.from}`);
     }
-    if (message.expiresAt !== undefined && message.expiresAt < Date.now()) {
-      throw new Error(`Expired signal from ${message.from}`);
-    }
     return message;
   }
 
-  private async handleOffer(message: SignalMessage, carrier: SignalCarrier): Promise<void> {
+  /** Une offre du lobby ou du maillage : la réponse, ou le refus, repart par le même porteur. */
+  private answerOffer(message: SignalMessage, carrier: SignalCarrier): Promise<void> {
+    const { from, sessionId } = message;
+    return this.handleOffer(message, {
+      carrier,
+      deadline: Date.now() + this.config.connectTimeoutMs,
+      answer: async (sdp) => carrier.send(await this.signalTo(from, sessionId, "answer", sdp)),
+      reject: async () => carrier.send(await this.signalTo(from, sessionId, "reject")),
+    });
+  }
+
+  private async handleOffer(message: IncomingOffer, reply: OfferReply): Promise<void> {
     const { from, sessionId } = message;
     if (!message.sdp) return;
-    const reject = async () => carrier.send(await this.signalTo(from, sessionId, "reject"));
     const candidate = candidateOf(from, message.publicKey, message.fromUser);
     if (this.banned.has(from) || !(await this.accepts(candidate))) {
-      await reject();
+      await reply.reject();
       return;
     }
     // Un pair qui revient (onglet rechargé, même nodeId) remplace l'ancien lien, peut-être mort.
@@ -876,26 +910,16 @@ export class Plexus {
     const previous = this.sessions.forNode(from);
     if (previous) this.endSession(previous, "superseded");
     if (this.freeSlots() === 0) {
-      await reject();
+      await reply.reject();
       return;
     }
-    const now = Date.now();
     const session: Session = {
       sessionId,
       role: "answer",
-      remote: {
-        nodeId: from,
-        instanceId: message.fromInstanceId,
-        publicKey: message.publicKey,
-        user: message.fromUser,
-      },
-      carrier,
-      startedAt: now,
-      // Par l'application, la réponse fait le chemin inverse de l'offre : elle a le même délai.
-      deadline:
-        carrier.name === "app"
-          ? Math.max(now + this.config.connectTimeoutMs, message.expiresAt ?? 0)
-          : now + this.config.connectTimeoutMs,
+      remote: remoteOf(message),
+      carrier: reply.carrier,
+      startedAt: Date.now(),
+      deadline: reply.deadline,
     };
     this.startSession(session);
     try {
@@ -905,8 +929,7 @@ export class Plexus {
         return;
       }
       session.answer = answer;
-      const expiresAt = carrier.name === "app" ? session.deadline : undefined;
-      await carrier.send(await this.signalTo(from, sessionId, "answer", answer.sdp, expiresAt));
+      await reply.answer(answer.sdp);
       this.openLink(session, await answer.link);
     } catch (error) {
       this.failSession(session, error);
@@ -953,30 +976,20 @@ export class Plexus {
     }
   }
 
-  private signalTo(
+  private async signalTo(
     to: string,
     sessionId: string,
     kind: SignalMessage["kind"],
     sdp?: string,
-    expiresAt?: number,
-  ): Promise<AddressedSignal> {
-    return this.signSignal({ to, sessionId, kind, sdp, expiresAt }) as Promise<AddressedSignal>;
-  }
-
-  private async signSignal(fields: {
-    to?: string;
-    sessionId: string;
-    kind: SignalMessage["kind"];
-    sdp?: string;
-    expiresAt?: number;
-  }): Promise<SignalMessage> {
+  ): Promise<SignalMessage> {
     const unsigned: UnsignedSignal = {
       from: this.nodeId,
       fromInstanceId: this.instanceId,
       fromUser: this.currentUser,
-      ...definedOnly(fields),
-      sessionId: fields.sessionId,
-      kind: fields.kind,
+      to,
+      sessionId,
+      kind,
+      ...(sdp !== undefined && { sdp }),
       sentAt: Date.now(),
     };
     return {
@@ -989,30 +1002,34 @@ export class Plexus {
   // --- Signaux portés par l'application ---
 
   /**
-   * Une offre à remettre par l'application (lien, QR code…), valable pour le premier nœud qui y
-   * répond par `acceptSignal`. Sa réponse revient par le même chemin : `acceptSignal` sur ce nœud
-   * ouvre alors le lien. Tant que personne n'y a répondu, l'offre n'occupe pas d'emplacement.
+   * Une offre à remettre par l'application (lien, QR code, tag NFC…), valable pour le premier nœud
+   * qui y répond par `acceptSignal`. Sa réponse revient par le même chemin : `acceptSignal` sur ce
+   * nœud ouvre alors le lien. Tant que personne n'y a répondu, l'offre n'occupe pas d'emplacement.
    */
   async createOffer(options: CreateOfferOptions = {}): Promise<CreatedOffer> {
     this.assertJoined();
-    const ttlMs = options.ttlMs ?? DEFAULT_OFFER_TTL_MS;
+    const { ttlMs = DEFAULT_OFFER_TTL_MS, format = "signed", label } = options;
     if (!(ttlMs > 0 && ttlMs <= MAX_OFFER_TTL_MS)) {
       throw new RangeError(`ttlMs must be in ]0, ${MAX_OFFER_TTL_MS}]`);
     }
-    const waiting = this.sessions
-      .all()
-      .filter((session) => session.carrier.name === "app" && !session.remote).length;
-    if (waiting >= MAX_APP_OFFERS) {
-      throw new PlexusStateError(`At most ${MAX_APP_OFFERS} offers may wait for an answer`);
+    if (format !== "signed" && format !== "minimal") {
+      throw new TypeError(`Unknown signal format "${String(format)}"`);
     }
+    if (label !== undefined && format !== "minimal") {
+      throw new TypeError(
+        "label only applies to a minimal offer: a signed one carries the profile",
+      );
+    }
+    this.assertRoomForSignal("offer");
     const now = Date.now();
-    const expiresAt = now + ttlMs;
+    const expiresAt = Math.ceil(now + ttlMs);
     const session: Session = {
       sessionId: crypto.randomUUID(),
       role: "offer",
       carrier: new AppCarrier(),
       startedAt: now,
       deadline: expiresAt,
+      ...(format === "minimal" && { minimal: {} }),
     };
     this.startSession(session);
     try {
@@ -1022,8 +1039,14 @@ export class Plexus {
         throw new PlexusStateError("Offer cancelled before it was created");
       }
       session.offer = offer;
-      const { sessionId } = session;
-      const signal = await this.signSignal({ sessionId, kind: "offer", sdp: offer.sdp, expiresAt });
+      const { sessionId, minimal } = session;
+      if (!minimal) {
+        const signal = await this.signInvitation("offer", sessionId, offer.sdp, expiresAt);
+        return { sessionId, signal, expiresAt };
+      }
+      const signal = encodeMinimalOffer(offer.sdp, label);
+      minimal.offer = signal;
+      minimal.tag = await offerTag(signal);
       return { sessionId, signal, expiresAt };
     } catch (error) {
       this.failSession(session, error);
@@ -1035,14 +1058,29 @@ export class Plexus {
    * Un signal remis par l'application. Une offre (`createOffer` d'un autre nœud) : rend la réponse
    * à lui remettre, si `acceptPeer` l'accepte. Une réponse à une offre de ce nœud : ouvre le lien.
    * Lève une erreur pour un signal invalide, expiré, inattendu ou refusé.
+   *
+   * Pour une invitation minimale, `acceptPeer` n'est appelé qu'une fois le lien ouvert et le pair
+   * reconnu, avant tout autre échange.
    */
-  async acceptSignal(raw: unknown): Promise<AcceptedSignal> {
+  async acceptSignal(
+    signal: Uint8Array,
+    options: AcceptSignalOptions = {},
+  ): Promise<AcceptedSignal> {
     this.assertJoined();
-    const message = await this.checkSignal(raw, false);
-    if (!message) throw new PlexusStateError("Signal not addressed to this node");
-    if (message.kind === "offer") return this.answerAppOffer(message);
-    if (message.kind === "answer") return this.completeAppOffer(message);
-    throw new PlexusStateError("Unexpected reject signal");
+    const invitation = await decodeInvitation(signal);
+    if (invitation.format === "minimal") {
+      if (invitation.kind === "answer") return this.completeMinimalOffer(signal, invitation);
+      if (options.allowMinimal !== true) {
+        throw new PlexusStateError("Minimal offer: accept it with { allowMinimal: true }");
+      }
+      return this.answerMinimalOffer(signal, invitation);
+    }
+    if (invitation.from === this.nodeId) throw notForThisNode();
+    await verifySigned(invitation, this.nodeId, this.userVerifier);
+    assertFresh(invitation);
+    return invitation.kind === "offer"
+      ? this.answerAppOffer(invitation)
+      : this.completeAppOffer(invitation);
   }
 
   /** Abandonne une offre de `createOffer`. Faux si elle n'est plus en cours. */
@@ -1053,58 +1091,224 @@ export class Plexus {
     return true;
   }
 
-  private async answerAppOffer(message: SignalMessage): Promise<AcceptedSignal> {
-    if (!message.sdp) throw new PlexusStateError("Offer without SDP");
+  private assertRoomForSignal(role: Session["role"]): void {
+    const waiting = this.sessions
+      .all()
+      .filter(
+        (session) => session.carrier.name === "app" && session.role === role && !session.remote,
+      ).length;
+    if (waiting >= MAX_APP_OFFERS) {
+      throw new PlexusStateError(`At most ${MAX_APP_OFFERS} ${role}s may wait for their peer`);
+    }
+  }
+
+  private signInvitation(
+    kind: "offer" | "answer",
+    sessionId: string,
+    sdp: string,
+    expiresAt: number,
+    to?: string,
+  ): Promise<Uint8Array> {
+    return encodeSigned(
+      {
+        kind,
+        sessionId,
+        instanceId: this.instanceId,
+        user: this.currentUser,
+        expiresAt,
+        sdp,
+        ...(to !== undefined && { to }),
+      },
+      this.identity,
+    );
+  }
+
+  private async answerAppOffer(offer: SignedSignal): Promise<AcceptedSignal> {
+    const { from, sessionId } = offer;
     const carrier = new AppCarrier();
-    void this.handleOffer(message, carrier).finally(() => carrier.close("Offer not answered"));
+    // La réponse fait le chemin inverse de l'offre : elle a le même délai.
+    const deadline = Math.max(Date.now() + this.config.connectTimeoutMs, offer.expiresAt);
+    void this.handleOffer(offer, {
+      carrier,
+      deadline,
+      answer: async (sdp) =>
+        carrier.answer(await this.signInvitation("answer", sessionId, sdp, deadline, from)),
+      reject: async () => carrier.close("Offer refused"),
+    }).finally(() => carrier.close("Offer not answered"));
     const signal = await carrier.reply;
     return {
       kind: "answer",
-      sessionId: message.sessionId,
-      from: candidateOf(message.from, message.publicKey, message.fromUser),
+      sessionId,
+      from: candidateOf(from, offer.publicKey, offer.fromUser),
       signal,
     };
   }
 
-  private async completeAppOffer(message: SignalMessage): Promise<AcceptedSignal> {
-    const { from, sessionId } = message;
+  private async completeAppOffer(message: SignedSignal): Promise<AcceptedSignal> {
+    const { sessionId } = message;
     const session = this.sessions.offer(sessionId);
-    if (!session?.offer || session.carrier.name !== "app" || !message.sdp) {
+    // Une réponse signée à une offre minimale n'est pas celle qu'elle attend.
+    if (!session?.offer || session.carrier.name !== "app" || session.minimal) {
       throw new PlexusStateError("No pending offer for this answer");
     }
     if (session.remote) throw new PlexusStateError("Offer already answered");
-    if (
-      this.banned.has(from) ||
-      !(await this.accepts(candidateOf(from, message.publicKey, message.fromUser)))
-    ) {
-      throw new PlexusStateError(`Peer ${from} refused`);
+    await this.admitPeer(session, remoteOf(message));
+    session.deadline = Date.now() + this.config.connectTimeoutMs;
+    try {
+      this.openAppLink(session, await session.offer.complete(message.sdp, message.from));
+    } catch (error) {
+      this.failSession(session, error);
+      throw error;
+    }
+    return { kind: "connected", sessionId, nodeId: message.from };
+  }
+
+  /**
+   * Accepte le pair d'une session de l'application et l'y rattache, ou lève une erreur. Celui qui
+   * répond remplace un ancien lien avec ce pair, peut-être mort ; celui qui offre le garde.
+   */
+  private async admitPeer(session: Session, remote: Remote): Promise<void> {
+    const { nodeId, publicKey, user } = remote;
+    if (nodeId === this.nodeId) throw notForThisNode();
+    if (this.banned.has(nodeId) || !(await this.accepts(candidateOf(nodeId, publicKey, user)))) {
+      throw new PlexusStateError(`Peer ${nodeId} refused`);
     }
     // L'application a pu répondre de façon asynchrone : l'état a pu changer entre-temps.
     if (!this.sessions.has(session) || session.remote) {
       throw new PlexusStateError("No pending offer for this answer");
     }
-    if (this.peers.has(from) || this.sessions.forNode(from)) {
-      throw new PlexusStateError(`Already connected or connecting to ${from}`);
+    const previous = this.sessions.forNode(nodeId);
+    if (session.role === "answer") {
+      this.peers.get(nodeId)?.link.close();
+      if (previous) this.endSession(previous, "superseded");
+    } else if (this.peers.has(nodeId) || previous) {
+      throw new PlexusStateError(`Already connected or connecting to ${nodeId}`);
     }
     if (this.freeSlots() === 0) throw new PlexusStateError("No free direct slot");
-    this.sessions.bind(session, {
-      nodeId: from,
-      instanceId: message.fromInstanceId,
-      publicKey: message.publicKey,
-      user: message.fromUser,
-    });
-    session.deadline = Date.now() + this.config.connectTimeoutMs;
-    this.peerConnecting$.next({ nodeId: from });
+    this.sessions.bind(session, remote);
+    this.peerConnecting$.next({ nodeId });
     this.publishState();
+  }
+
+  private openAppLink(session: Session, link: PeerLink): void {
+    this.openLink(session, link);
+    const nodeId = session.remote?.nodeId;
+    if (nodeId === undefined || this.peers.get(nodeId)?.link !== link) {
+      throw new Error("Link refused");
+    }
+  }
+
+  // --- Invitations minimales : le lien d'abord, l'identité ensuite ---
+
+  private async answerMinimalOffer(
+    signal: Uint8Array,
+    offer: MinimalOffer,
+  ): Promise<AcceptedSignal> {
+    const tag = await offerTag(signal);
+    if (
+      this.sessions
+        .all()
+        .some((session) => session.role === "offer" && session.minimal?.tag === tag)
+    ) {
+      throw notForThisNode();
+    }
+    if (this.freeSlots() === 0) throw new PlexusStateError("No free direct slot");
+    this.assertRoomForSignal("answer");
+    const now = Date.now();
+    const session: Session = {
+      sessionId: crypto.randomUUID(),
+      role: "answer",
+      carrier: new AppCarrier(),
+      startedAt: now,
+      // L'offre ne dit pas quand elle expire : son auteur la ferme de son côté.
+      deadline: now + DEFAULT_OFFER_TTL_MS,
+      minimal: { offer: signal, tag },
+    };
+    this.startSession(session);
     try {
-      const link = await session.offer.complete(message.sdp, from);
-      this.openLink(session, link);
-      if (this.peers.get(from)?.link !== link) throw new Error("Link refused");
+      const pending = await this.transport.acceptOffer(undefined, offer.sdp);
+      if (!this.sessions.has(session)) {
+        pending.cancel();
+        throw new PlexusStateError("Offer not answered");
+      }
+      session.answer = pending;
+      const answer = await encodeMinimalAnswer(signal, pending.sdp);
+      // Le lien s'ouvrira quand l'auteur de l'offre aura reçu la réponse.
+      pending.link
+        .then((link) => this.identifyLink(session, link, { offer: signal, answer }))
+        .catch((error) => this.failSession(session, error));
+      return {
+        kind: "answer",
+        sessionId: session.sessionId,
+        ...(offer.label !== undefined && { label: offer.label }),
+        signal: answer,
+      };
     } catch (error) {
       this.failSession(session, error);
       throw error;
     }
-    return { kind: "connected", sessionId, nodeId: from };
+  }
+
+  private async completeMinimalOffer(
+    signal: Uint8Array,
+    answer: MinimalAnswer,
+  ): Promise<AcceptedSignal> {
+    const session = this.sessions
+      .all()
+      .find(({ role, minimal }) => role === "offer" && minimal?.tag === answer.tag);
+    const offer = session?.minimal?.offer;
+    if (!session?.offer || !session.minimal || !offer) {
+      throw new PlexusStateError("No pending offer for this answer");
+    }
+    if (session.minimal.answered) throw new PlexusStateError("Offer already answered");
+    if (this.freeSlots() === 0) throw new PlexusStateError("No free direct slot");
+    session.minimal.answered = true;
+    session.deadline = Date.now() + this.config.connectTimeoutMs;
+    try {
+      const link = await session.offer.complete(answer.sdp);
+      const nodeId = await this.identifyLink(session, link, { offer, answer: signal });
+      return { kind: "connected", sessionId: session.sessionId, nodeId };
+    } catch (error) {
+      this.failSession(session, error);
+      throw error;
+    }
+  }
+
+  /**
+   * Présentations sur un lien ouvert par une invitation minimale. Le lien n'entre dans le maillage
+   * que si chacun a reconnu et accepté l'autre ; sinon il est fermé. Rend le `nodeId` du pair.
+   */
+  private async identifyLink(
+    session: Session,
+    link: PeerLink,
+    transcript: Transcript,
+  ): Promise<string> {
+    // Avant toute attente : les trames du pair peuvent déjà arriver.
+    const frames = new LinkFrames(link);
+    try {
+      if (!this.joined || !this.sessions.has(session)) {
+        link.close();
+        throw new PlexusStateError("Session ended before the link opened");
+      }
+      session.link = link;
+      session.deadline = Date.now() + this.config.connectTimeoutMs;
+      const { role } = session;
+      const theirRole: LinkRole = role === "offer" ? "answer" : "offer";
+      frames.send(
+        await present(this.identity, this.instanceId, this.currentUser, role, transcript),
+      );
+      const remote = await recognize(await frames.next(), theirRole, transcript, this.userVerifier);
+      await this.admitPeer(session, remote);
+      frames.send(READY);
+      assertReady(await frames.next());
+      // Le pair n'envoie rien d'autre avant d'avoir reçu mon accord ; la suite est au maillage.
+      frames.stop();
+      session.link = undefined;
+      this.openAppLink(session, link);
+      return remote.nodeId;
+    } finally {
+      frames.stop();
+    }
   }
 
   // --- Cycle de vie des connexions ---
@@ -1126,7 +1330,7 @@ export class Plexus {
       if (session.deadline < now) {
         this.failSession(
           session,
-          new Error(session.remote ? "connection timed out" : "offer expired"),
+          new Error(isOpenOffer(session) ? "offer expired" : "connection timed out"),
         );
       }
     }
@@ -1151,6 +1355,7 @@ export class Plexus {
     if (!this.sessions.delete(session)) return;
     session.offer?.cancel();
     session.answer?.cancel();
+    session.link?.close();
     if (session.carrier instanceof AppCarrier) session.carrier.close(reason);
     if (session.carrier.name === "app") {
       this.sessionSettled$.next({
@@ -2158,19 +2363,32 @@ function signalBytes(message: UnsignedSignal): Uint8Array<ArrayBuffer> {
     message.fromInstanceId,
     message.fromUser.certificate.signature,
     message.fromUser.profile.signature,
-    // `id()` n'accepte pas la chaîne vide : pas de confusion avec un destinataire.
-    message.to ?? "",
+    message.to,
     message.sessionId,
     message.kind,
     message.sdp ?? "",
     message.sentAt,
-    ...(message.expiresAt === undefined ? [] : [message.expiresAt]),
   ]);
 }
 
 /** Un lobby se reconnaît à ses méthodes ; des options n'en ont pas. */
 function isLobby(value: unknown): value is Lobby {
   return typeof (value as Lobby | undefined)?.announce === "function";
+}
+
+/** Une offre de l'application à laquelle personne n'a encore répondu. */
+const isOpenOffer = ({ role, remote, minimal }: Session): boolean =>
+  role === "offer" && !remote && !minimal?.answered;
+
+const notForThisNode = () => new PlexusStateError("Signal not addressed to this node");
+
+function remoteOf(message: IncomingOffer): Remote {
+  return {
+    nodeId: message.from,
+    instanceId: message.fromInstanceId,
+    publicKey: message.publicKey,
+    user: message.fromUser,
+  };
 }
 
 function candidateOf(nodeId: string, publicKey: PublicKeyJwk, user: PlexusUser): PeerCandidate {

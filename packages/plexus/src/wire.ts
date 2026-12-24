@@ -125,7 +125,8 @@ export const PresenceEntrySchema = z.object({
 });
 
 /**
- * Message de signalisation WebRTC adressé d'un nœud à un autre.
+ * Message de signalisation WebRTC adressé d'un nœud à un autre, par le lobby ou le maillage. Les
+ * invitations que porte l'application ont leurs propres formats (`signaling/invitation.ts`).
  * Une offre ne sert qu'à une seule paire : `sessionId` relie l'offre à sa réponse.
  */
 export const SignalMessageSchema = z.object({
@@ -133,17 +134,11 @@ export const SignalMessageSchema = z.object({
   fromInstanceId: id(),
   /** Utilisateur de l'émetteur, vérifié avant toute connexion (`acceptPeer`). */
   fromUser: PlexusUserSchema,
-  /**
-   * Destinataire. Absent d'une offre remise à l'application (`createOffer`) : elle vaut pour le
-   * premier nœud qui y répond.
-   */
-  to: z.optional(id()),
+  to: id(),
   sessionId: id(),
   kind: z.enum(["offer", "answer", "reject"]),
   sdp: z.optional(text(65_536)),
   sentAt: timestamp(),
-  /** Au-delà, le signal est ignoré. Signé, comme le reste. */
-  expiresAt: z.optional(timestamp()),
   /** Clé publique de l'émetteur : `from` doit en être l'empreinte. */
   publicKey: PublicKeyJwkSchema,
   /**
@@ -152,6 +147,20 @@ export const SignalMessageSchema = z.object({
    */
   signature: signature(),
 });
+
+/** Présentations sur un lien ouvert par une invitation minimale (`signaling/identify.ts`). */
+export const LinkFrameSchema = z.discriminatedUnion("link", [
+  z.object({
+    link: z.literal("identity"),
+    from: id(),
+    fromInstanceId: id(),
+    fromUser: PlexusUserSchema,
+    publicKey: PublicKeyJwkSchema,
+    /** Couvre l'offre et la réponse qui ont ouvert le lien, donc les empreintes DTLS du canal. */
+    signature: signature(),
+  }),
+  z.object({ link: z.literal("ready") }),
+]);
 
 /**
  * Annonce de joignabilité émise et signée par la destination elle-même. Les relais la propagent

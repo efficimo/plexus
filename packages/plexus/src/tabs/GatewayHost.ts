@@ -4,7 +4,7 @@ import type { MeshPort } from "../api/port.js";
 import { PlexusStateError } from "../errors.js";
 import type { Plexus } from "../Plexus.js";
 import type { TypeRate } from "../rate/limits.js";
-import type { UserEntry } from "../types.js";
+import type { AcceptSignalOptions, UserEntry } from "../types.js";
 import type { TabChannel, TabEnvironment } from "./environment.js";
 import {
   type EventName,
@@ -120,7 +120,7 @@ export class GatewayHost {
       onError: plexus.onError,
       onSessionSettled: plexus.onSessionSettled,
       createOffer: (options) => plexus.createOffer(options),
-      acceptSignal: (signal) => plexus.acceptSignal(signal),
+      acceptSignal: (signal, options) => plexus.acceptSignal(signal, options),
       cancelOffer: (sessionId) => plexus.cancelOffer(sessionId),
       updateProfile: (profile) => this.updateProfile(profile),
       refreshRates: (userId) => plexus.refreshRates(userId),
@@ -407,8 +407,13 @@ export class GatewayHost {
         return Promise.resolve();
       case "createOffer":
         return this.plexus.createOffer(args as Parameters<Plexus["createOffer"]>[0]);
-      case "acceptSignal":
-        return this.plexus.acceptSignal((args as { signal: unknown }).signal);
+      case "acceptSignal": {
+        const { signal, options } = args as {
+          signal: Uint8Array;
+          options?: AcceptSignalOptions;
+        };
+        return this.plexus.acceptSignal(signal, options);
+      }
       case "cancelOffer":
         return Promise.resolve(this.plexus.cancelOffer((args as { sessionId: string }).sessionId));
     }

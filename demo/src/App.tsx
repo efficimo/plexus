@@ -1,5 +1,5 @@
 import { useObservableValue } from "@efficimo/constellation";
-import { type Mesh, type Peer, Plexus } from "@efficimo/plexus";
+import { inspectSignal, type Mesh, type Peer, Plexus } from "@efficimo/plexus";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Backstage } from "./Backstage.js";
 import { ChatDock } from "./ChatDock.js";
@@ -47,7 +47,7 @@ export default function App() {
   const [inviteCode, setInviteCode] = useState<string | null>(null);
   const [pendingSignal] = useState(signalFromUrl);
   const [deviceInvite] = useState(inviteFromUrl);
-  /** Qui invite, d'après l'offre du lien : vérifié seulement à l'acceptation. */
+  /** Qui invite, d'après l'offre signée du lien. */
   const [inviter, setInviter] = useState<string | null>(null);
   const [answer, setAnswer] = useState<Answer | null>(null);
   const entering = useRef(false);
@@ -59,13 +59,16 @@ export default function App() {
 
   useEffect(() => {
     if (pendingSignal?.kind !== "offer") return;
-    decodeSignal(pendingSignal.encoded).then(
-      (signal) => {
-        const name = (signal as { fromUser?: { profile?: { metadata?: { name?: unknown } } } })
-          .fromUser?.profile?.metadata?.name;
-        setInviter(typeof name === "string" && name ? name : null);
-      },
-      () => setError("Ce lien d'invitation est abîmé. Demande à ton contact de le renvoyer."),
+    (async () => {
+      const info = await inspectSignal(decodeSignal(pendingSignal.encoded));
+      const name = info.kind === "offer" && info.format === "signed" && info.from.metadata.name;
+      setInviter(typeof name === "string" && name ? name : null);
+    })().catch((err: Error) =>
+      setError(
+        /expired/i.test(err.message)
+          ? errorText(err.message)
+          : "Ce lien d'invitation est abîmé. Demande à ton contact de le renvoyer.",
+      ),
     );
   }, [pendingSignal]);
 
@@ -86,17 +89,17 @@ export default function App() {
   /** Une offre reçue : on y répond. La réponse à une de nos offres : le lien s'ouvre. */
   const acceptLink = useCallback(
     async (m: Mesh, kind: LinkKind, encoded: string) => {
-      const accepted = await m.acceptSignal(await decodeSignal(encoded));
+      const accepted = await m.acceptSignal(decodeSignal(encoded));
       if (accepted.kind === "connected") {
         report(`Relié à ${peerName(accepted.peer)}.`);
         return;
       }
       if (kind !== "offer") throw new Error("Ce lien n'est pas une invitation.");
       const to =
-        typeof accepted.from.metadata.name === "string" && accepted.from.metadata.name
+        typeof accepted.from?.metadata.name === "string" && accepted.from.metadata.name
           ? accepted.from.metadata.name
           : "ton contact";
-      const url = signalLink("answer", await encodeSignal(accepted.signal), { ns: backFromUrl() });
+      const url = signalLink("answer", encodeSignal(accepted.signal), { ns: backFromUrl() });
       setAnswer({ url, to, linked: false });
       accepted.peer.then(
         () => setAnswer((current) => current && { ...current, linked: true }),

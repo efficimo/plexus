@@ -1,14 +1,22 @@
 import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
 import { PlexusStateError } from "../../src/errors.js";
+import { fromBase64Url, toBase64Url } from "../../src/identity/encoding.js";
 import { PlexusIdentity } from "../../src/identity/PlexusIdentity.js";
 import { Plexus } from "../../src/Plexus.js";
+import { inspectSignal } from "../../src/signaling/invitation.js";
 import { MemoryNetwork, MemoryTransport } from "../../src/transport/MemoryTransport.js";
 import type { PlexusConfig, SessionSettled } from "../../src/types.js";
 import { connectedIds, memoryMesh, routeTo, waitFor } from "../helpers.js";
 
-/** Ce que l'application ferait : sérialiser le signal pour une URL ou un QR code, puis le relire. */
-const carry = (signal: unknown): unknown => JSON.parse(JSON.stringify(signal));
+/** Ce que l'application ferait : écrire le signal dans une URL ou un QR code, puis le relire. */
+const carry = (signal: Uint8Array): Uint8Array => fromBase64Url(toBase64Url(signal));
+/** Le même signal, un octet changé. */
+const tamper = (signal: Uint8Array, at: number): Uint8Array => {
+  const copy = signal.slice();
+  copy[at] = (copy[at] as number) ^ 1;
+  return copy;
+};
 
 /** Des nœuds sans lobby : seuls les signaux remis par l'application peuvent les relier. */
 async function isolated(count: number, overrides: Partial<PlexusConfig> = {}) {
@@ -52,17 +60,19 @@ describe("Signaux portés par l'application", () => {
     const onB = settled(b);
 
     const offer = await a.createOffer({ ttlMs: 60_000 });
-    assert.equal(offer.signal.to, undefined);
-    assert.equal(offer.signal.expiresAt, offer.expiresAt);
+    const info = await inspectSignal(carry(offer.signal));
+    assert.ok(info.kind === "offer" && info.format === "signed");
+    assert.equal(info.from.nodeId, a.nodeId);
+    assert.equal(info.from.metadata.name, "user-a");
+    assert.equal(info.expiresAt, offer.expiresAt);
     // Tant que personne n'y a répondu, l'offre n'occupe pas d'emplacement.
     assert.equal(a.capacity.getValue().freeSlots, a.capacity.getValue().maxDirect);
 
     const accepted = await b.acceptSignal(carry(offer.signal));
     assert.equal(accepted.kind, "answer");
     if (accepted.kind !== "answer") return;
-    assert.equal(accepted.from.nodeId, a.nodeId);
-    assert.equal(accepted.from.metadata.name, "user-a");
-    assert.equal(accepted.signal.to, a.nodeId);
+    assert.equal(accepted.from?.nodeId, a.nodeId);
+    assert.equal(accepted.from?.metadata.name, "user-a");
 
     assert.deepEqual(await a.acceptSignal(carry(accepted.signal)), {
       kind: "connected",
@@ -108,12 +118,28 @@ describe("Signaux portés par l'application", () => {
     teardown = w.teardown;
     const [a, b] = nodes as [Plexus, Plexus];
     const offer = await a.createOffer();
-    const tampered = { ...offer.signal, sdp: `${offer.signal.sdp}x` };
-    await assert.rejects(b.acceptSignal(tampered), /unauthenticated/);
-    const longer = { ...offer.signal, expiresAt: (offer.signal.expiresAt ?? 0) + 60_000 };
-    await assert.rejects(b.acceptSignal(longer), /unauthenticated/);
-    await assert.rejects(b.acceptSignal({ kind: "offer" }), /Malformed signal/);
+    // Session, échéance, clé, profil, signature : tout est couvert.
+    for (const at of [5, 38, 45, 200, offer.signal.length - 1]) {
+      await assert.rejects(
+        b.acceptSignal(tamper(offer.signal, at)),
+        /unauthenticated|Malformed signal/,
+        `octet ${at}`,
+      );
+    }
+    await assert.rejects(b.acceptSignal(offer.signal.slice(0, -1)), /Malformed signal/);
+    await assert.rejects(b.acceptSignal(new Uint8Array()), /Malformed signal/);
+    await assert.rejects(b.acceptSignal({ kind: "offer" } as never), /Malformed signal/);
     await assert.rejects(a.acceptSignal(carry(offer.signal)), /not addressed to this node/);
+  });
+
+  it("une réponse ne vaut que pour l'auteur de l'offre", async () => {
+    const { w, nodes } = await isolated(3);
+    teardown = w.teardown;
+    const [a, b, c] = nodes as [Plexus, Plexus, Plexus];
+    const accepted = await b.acceptSignal(carry((await a.createOffer()).signal));
+    assert.equal(accepted.kind, "answer");
+    if (accepted.kind !== "answer") return;
+    await assert.rejects(c.acceptSignal(carry(accepted.signal)), /unauthenticated/);
   });
 
   it("acceptPeer s'applique des deux côtés", async () => {
@@ -161,25 +187,6 @@ describe("Signaux portés par l'application", () => {
     a.cancelOffer(offers[0]?.sessionId ?? "");
     await a.createOffer();
   });
-
-  it("le lobby et le maillage ignorent une offre sans destinataire", async () => {
-    const w = memoryMesh();
-    teardown = w.teardown;
-    const a = await w.create("a", { lobby: undefined });
-    const b = await w.create("b");
-    const errors: unknown[] = [];
-    b.onError.subscribe(({ error }) => errors.push(error));
-    await Promise.all([a.join(), b.join()]);
-    const offer = await a.createOffer();
-    const inner = b as unknown as {
-      lobbyCarrier: unknown;
-      receiveSignal(raw: unknown, carrier: unknown): Promise<void>;
-      sessions: { all(): unknown[] };
-    };
-    await inner.receiveSignal(carry(offer.signal), inner.lobbyCarrier);
-    assert.deepEqual(inner.sessions.all(), []);
-    assert.deepEqual(errors, []);
-  });
 });
 
 describe("Mesh : createOffer et acceptSignal", () => {
@@ -201,7 +208,7 @@ describe("Mesh : createOffer et acceptSignal", () => {
       const accepted = await bob.acceptSignal(carry(offer.signal));
       assert.equal(accepted.kind, "answer");
       if (accepted.kind !== "answer") return;
-      assert.equal(accepted.from.metadata.name, "alice");
+      assert.equal(accepted.from?.metadata.name, "alice");
       const done = await alice.acceptSignal(carry(accepted.signal));
       assert.equal(done.kind, "connected");
       assert.equal(done.kind === "connected" && done.peer.nodeId, bob.me.nodeId);

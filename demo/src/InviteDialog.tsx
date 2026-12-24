@@ -45,7 +45,7 @@ export function InviteDialog({
         void offer.cancel();
         return;
       }
-      const encoded = await encodeSignal(offer.signal);
+      const encoded = encodeSignal(offer.signal);
       const ns = rawNamespace();
       setInvitation({
         offer,

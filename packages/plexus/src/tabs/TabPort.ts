@@ -6,6 +6,7 @@ import type { PlexusUser } from "../identity/user.js";
 import type { Plexus } from "../Plexus.js";
 import type {
   AcceptedSignal,
+  AcceptSignalOptions,
   Capacity,
   CreatedOffer,
   CreateOfferOptions,
@@ -182,8 +183,8 @@ export class TabPort implements MeshPort {
     return supported(await this.ready(), "createOffer")(options);
   }
 
-  async acceptSignal(signal: unknown): Promise<AcceptedSignal> {
-    return supported(await this.ready(), "acceptSignal")(signal);
+  async acceptSignal(signal: Uint8Array, options?: AcceptSignalOptions): Promise<AcceptedSignal> {
+    return supported(await this.ready(), "acceptSignal")(signal, options);
   }
 
   async cancelOffer(sessionId: string): Promise<boolean> {

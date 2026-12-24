@@ -1,46 +1,15 @@
 /**
- * Liens de connexion de la démo. Plexus fournit le signal signé (offre ou réponse) ; son encodage
- * et son transport sont l'affaire de l'application. Ici : JSON compressé (`deflate-raw`), en
- * base64url, préfixé d'une version, dans le fragment de l'URL — que le navigateur n'envoie pas au
- * serveur qui sert la page.
+ * Liens de connexion de la démo. Plexus fournit le signal (offre ou réponse), déjà compact et signé ;
+ * le lien n'est que son support. Ici : en base64url, dans le fragment de l'URL, que le navigateur
+ * n'envoie pas au serveur qui sert la page.
  */
 
 export type LinkKind = "offer" | "answer";
 
-const VERSION = "1";
-/** Au-delà, le signal décompressé est refusé : un signal pèse quelques kilo-octets. */
-const MAX_DECODED_BYTES = 256 * 1024;
+export const encodeSignal = (signal: Uint8Array): string => toBase64Url(signal);
 
-export async function encodeSignal(signal: unknown): Promise<string> {
-  const json = new Blob([JSON.stringify(signal)]);
-  const compressed = await new Response(
-    json.stream().pipeThrough(new CompressionStream("deflate-raw")),
-  ).arrayBuffer();
-  return VERSION + toBase64Url(new Uint8Array(compressed));
-}
-
-/** Le signal d'un lien, à valider ensuite par Plexus (`acceptSignal`). */
-export async function decodeSignal(encoded: string): Promise<unknown> {
-  if (!encoded.startsWith(VERSION)) throw new Error("Lien d'une version inconnue de la démo");
-  const bytes = fromBase64Url(encoded.slice(VERSION.length));
-  const reader = new Blob([bytes])
-    .stream()
-    .pipeThrough(new DecompressionStream("deflate-raw"))
-    .getReader();
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    size += value.length;
-    if (size > MAX_DECODED_BYTES) {
-      await reader.cancel();
-      throw new Error("Lien trop volumineux");
-    }
-    chunks.push(value);
-  }
-  return JSON.parse(await new Blob(chunks as BlobPart[]).text());
-}
+/** Le signal d'un lien, à faire vérifier ensuite par Plexus (`inspectSignal`, `acceptSignal`). */
+export const decodeSignal = (encoded: string): Uint8Array => fromBase64Url(encoded);
 
 /** Le signal porté par le fragment de l'URL (`#offer=…`, `#answer=…`), s'il y en a un. */
 export function signalFromUrl(

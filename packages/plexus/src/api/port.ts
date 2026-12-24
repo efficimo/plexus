@@ -1,7 +1,13 @@
 import type { ReadonlyObservable } from "../observable.js";
 import type { Plexus } from "../Plexus.js";
 import type { TypeRate } from "../rate/limits.js";
-import type { AcceptedSignal, CreatedOffer, CreateOfferOptions, SessionSettled } from "../types.js";
+import type {
+  AcceptedSignal,
+  AcceptSignalOptions,
+  CreatedOffer,
+  CreateOfferOptions,
+  SessionSettled,
+} from "../types.js";
 
 /**
  * Ce dont la façade (`Mesh`, poignées, appareils) a besoin d'un nœud. `Plexus` le fournit
@@ -36,7 +42,7 @@ export type MeshPort = Pick<
   setKnownUsers?(userIds: string[]): void;
   /** Signaux portés par l'application (`Plexus.createOffer`…). Absents : non pris en charge. */
   createOffer?(options?: CreateOfferOptions): Promise<CreatedOffer>;
-  acceptSignal?(signal: unknown): Promise<AcceptedSignal>;
+  acceptSignal?(signal: Uint8Array, options?: AcceptSignalOptions): Promise<AcceptedSignal>;
   cancelOffer?(sessionId: string): boolean | Promise<boolean>;
   readonly onSessionSettled?: ReadonlyObservable<SessionSettled>;
 };

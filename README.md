@@ -92,7 +92,7 @@ each one reaches the opposite node through a relay (`relayé`, `via …`).
 Add `?lobby=none` (the published demo has no lobby unless `LOBBY_URL` is set). "Inviter par
 lien" makes a one-time link carrying a signed offer; whoever opens it and joins gets an answer link
 to send back. Opening it in the inviter's browser, in any tab, opens the WebRTC link. The demo
-encodes the signal itself: JSON, `deflate-raw`, base64url, in the URL fragment (about 1.7 kB).
+puts the signal in the URL fragment, in base64url (about 600 characters).
 To try it in one browser, use the link "l'ouvrir dans ce navigateur, comme un autre navigateur":
 it opens the offer under another namespace, and its answer link comes back to yours. Once linked,
 the nodes find the rest of the mesh through route adverts.
@@ -358,25 +358,44 @@ to come back.
 
 #### A first link carried by the application
 
-Plexus hands out a signed offer; how it travels (URL, QR code, chat message) and how it is encoded
-is up to the application. The answer travels back the same way, and `acceptSignal` takes both:
+Plexus hands out an offer as compact bytes (`Uint8Array`); how they travel (URL, QR code, NFC tag,
+chat message) is up to the application. The answer travels back the same way, and `acceptSignal`
+takes both:
 
 ```ts
 // Alice
 const offer = await mesh.createOffer({ ttlMs: 10 * 60_000 }); // 10 min by default, 1 h at most
-share(JSON.stringify(offer.signal)); // the application's job
+share(offer.signal); // the application's job
 const bob = await offer.peer; // once Bob's answer has been accepted
 
 // Bob
-const received = await mesh.acceptSignal(JSON.parse(text)); // validated and verified by Plexus
+const info = await inspectSignal(signal); // optional: who invites, before accepting anything
+const received = await mesh.acceptSignal(signal); // validated and verified by Plexus
 if (received.kind === "answer") {
-  received.from; // who invites: nodeId, userId, signed profile, to show before answering
-  share(JSON.stringify(received.signal));
+  received.from; // who invites: nodeId, userId, signed profile
+  share(received.signal);
 }
 
 // Alice, when the answer comes back
-await mesh.acceptSignal(JSON.parse(answerText)); // { kind: "connected", peer }
+await mesh.acceptSignal(answer); // { kind: "connected", peer }
 ```
+
+Two formats, chosen per offer:
+
+| `format`             | Size              | Who invites                                       | For                              |
+| -------------------- | ----------------- | ------------------------------------------------- | -------------------------------- |
+| `"signed"` (default) | 420 to 450 bytes  | known and verified before answering               | links, QR codes, chat            |
+| `"minimal"`          | at most 100 bytes | verified on the link itself, before anything else | small NFC tags, sound, in person |
+
+```ts
+const offer = await mesh.createOffer({ format: "minimal", label: "Zoé" }); // label: 20 bytes at most
+await mesh.acceptSignal(signal, { allowMinimal: true }); // refused without this option
+```
+
+A minimal offer has no `from`: `label` is an unproven hint ("Connect with Zoé?"), and `acceptPeer`
+runs once the link is open and the peer identified, before any message is routed. Use it when the
+channel itself is trusted, typically face to face. With a full `label`, there may be no room left
+for a public address: such an offer only works on the same local network.
 
 An offer has no recipient: the first valid answer uses it up, before `expiresAt`. `acceptPeer`
 applies on both sides; a tampered or expired signal is rejected. At most 8 offers wait for an

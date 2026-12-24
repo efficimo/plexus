@@ -1,8 +1,9 @@
 import type * as z from "zod/mini";
 import type { PlexusIdentity, PublicKeyJwk } from "./identity/PlexusIdentity.js";
 import type { PlexusUser, UserMetadata, UserProfile } from "./identity/user.js";
-import type { Lobby, SignalMessage } from "./lobby/Lobby.js";
+import type { Lobby } from "./lobby/Lobby.js";
 import type { RateOptions } from "./rate/limits.js";
+import type { SignalFormat } from "./signaling/invitation.js";
 import type { PeerTransport } from "./transport/PeerTransport.js";
 import type {
   HopAttestationSchema,
@@ -161,23 +162,50 @@ export interface PeerCandidate {
 export interface CreateOfferOptions {
   /** Durée de validité de l'offre (défaut : 10 min, au plus 1 h). */
   ttlMs?: number;
+  /**
+   * `signed` (défaut) : l'offre porte l'identité signée de ce nœud, 420 à 450 octets. `minimal` :
+   * 100 octets au plus, pour un canal étroit (son, petit tag NFC) entre personnes qui se voient ;
+   * les identités sont vérifiées à l'ouverture du lien, et `acceptPeer` appelé à ce moment-là.
+   */
+  format?: SignalFormat;
+  /**
+   * Format `minimal` seulement : nom montré à qui reçoit l'offre, 20 octets UTF-8 au plus. Rien ne
+   * le prouve avant l'ouverture du lien. Il peut coûter une adresse de repli.
+   */
+  label?: string;
+}
+
+/** Options de `Plexus.acceptSignal`. */
+export interface AcceptSignalOptions {
+  /**
+   * Accepter aussi une offre minimale, dont l'auteur n'est connu qu'à l'ouverture du lien. Refusée
+   * par défaut : l'application pourrait sinon croire toute offre signée.
+   */
+  allowMinimal?: boolean;
 }
 
 /** Une offre à remettre par l'application : au premier nœud qui y répondra. */
 export interface CreatedOffer {
   sessionId: string;
-  /** Signée, sans destinataire. À transmettre telle quelle ; son encodage revient à l'application. */
-  signal: SignalMessage;
+  /** À transmettre tel quel ; son support (URL, QR code, tag…) revient à l'application. */
+  signal: Uint8Array;
   expiresAt: number;
 }
 
 /**
  * Résultat de `Plexus.acceptSignal`. `answer` : l'offre est acceptée, `signal` est la réponse à
  * remettre à son auteur ; le lien s'ouvrira quand il l'aura reçue. `connected` : la réponse à une
- * offre de ce nœud a ouvert le lien.
+ * offre de ce nœud a ouvert le lien. `from` manque pour une offre minimale, dont l'auteur n'est
+ * connu qu'à l'ouverture ; `label` est alors le nom qu'elle annonce, non vérifié.
  */
 export type AcceptedSignal =
-  | { kind: "answer"; sessionId: string; from: PeerCandidate; signal: SignalMessage }
+  | {
+      kind: "answer";
+      sessionId: string;
+      from?: PeerCandidate;
+      label?: string;
+      signal: Uint8Array;
+    }
   | { kind: "connected"; sessionId: string; nodeId: string };
 
 /**
