@@ -12,6 +12,7 @@
   "dependencies": {
     "@efficimo/constellation": "*",
     "@efficimo/plexus": "*",
+    "qr": "^0.7.2",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
   },

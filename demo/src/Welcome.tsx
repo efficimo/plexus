@@ -64,7 +64,7 @@ export function Welcome({
         <h1>{title}</h1>
         <p className="lede">
           {signal === "offer"
-            ? "Accepte pour relier ton navigateur au sien, directement. Tu obtiendras ensuite un lien à lui renvoyer."
+            ? "Accepte pour relier ton navigateur au sien, directement. Tu obtiendras ensuite un code à lui montrer, ou un lien à lui renvoyer."
             : signal === "answer"
               ? "La réponse à ton invitation est arrivée : le lien s'ouvre."
               : deviceInvite

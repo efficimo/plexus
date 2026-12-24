@@ -152,7 +152,8 @@ outil externe.
   serveur qui sert la page. La démo fait ainsi.
 - **Un QR code** : face à face, deux téléphones se relient sans aucun serveur. L'un affiche
   l'offre, l'autre la scanne et affiche sa réponse, que le premier scanne à son tour. Une offre
-  signée (420 à 450 octets) y tient sans peine, une offre minimale dans un tout petit.
+  signée (420 à 450 octets) y tient sans peine, une offre minimale dans un tout petit. La démo fait ainsi, avec le format
+  signé.
 - **Un tag NFC** : une offre minimale (100 octets au plus) tient, avec son enveloppe NDEF, dans un
   tag de 128 octets utiles. En URL, elle ferait environ 134 caractères : trop pour ce tag.
 

@@ -23,6 +23,7 @@ import {
   signalLink,
 } from "./link.js";
 import { People } from "./People.js";
+import { QrCode } from "./QrCode.js";
 import { ShareLink } from "./ShareLink.js";
 import { SkyMap } from "./SkyMap.js";
 import { type EnterOptions, Welcome } from "./Welcome.js";
@@ -253,9 +254,12 @@ function Shell({
             </p>
           ) : (
             <>
-              <h2>Dernière étape : renvoie ce lien à {answer.to}</h2>
+              <h2>Dernière étape : montre ce code à {answer.to}, ou renvoie-lui le lien</h2>
+              <QrCode text={answer.url} label="QR code de la réponse" />
               <ShareLink url={answer.url} title="Réponse Plexus" />
-              <p className="note">Le lien s'ouvrira dès que {answer.to} l'aura ouvert.</p>
+              <p className="note">
+                Vous serez reliés dès que {answer.to} aura scanné le code ou ouvert le lien.
+              </p>
             </>
           )}
         </section>

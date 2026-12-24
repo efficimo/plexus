@@ -2,6 +2,8 @@ import type { Mesh, MeshOffer, Peer } from "@efficimo/plexus";
 import { useEffect, useRef, useState } from "react";
 import { rawNamespace } from "./config.js";
 import { encodeSignal, signalFromUrl, signalLink } from "./link.js";
+import { QrCode } from "./QrCode.js";
+import { canScan, QrScanner } from "./QrScanner.js";
 import { ShareLink } from "./ShareLink.js";
 
 interface Invitation {
@@ -14,8 +16,8 @@ interface Invitation {
 const clock = new Intl.DateTimeFormat("fr", { hour: "2-digit", minute: "2-digit" });
 
 /**
- * Inviter quelqu'un par lien : lui envoyer l'offre, puis ouvrir sa réponse. La réponse peut aussi
- * arriver par un autre onglet de ce navigateur : le lien s'ouvre alors tout seul.
+ * Inviter quelqu'un par lien ou QR code : lui passer l'offre, puis ouvrir sa réponse. La réponse peut
+ * aussi arriver par un autre onglet de ce navigateur : le lien s'ouvre alors tout seul.
  */
 export function InviteDialog({
   mesh,
@@ -33,6 +35,7 @@ export function InviteDialog({
   const [pasted, setPasted] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [scanning, setScanning] = useState(false);
 
   useEffect(() => {
     dialog.current?.showModal();
@@ -66,12 +69,13 @@ export function InviteDialog({
     };
   }, [mesh, onLinked]);
 
-  const openAnswer = async () => {
-    const link = signalFromUrl(pasted);
+  const openAnswer = async (text: string) => {
+    const link = signalFromUrl(text);
     if (link?.kind !== "answer") {
-      setError("Ce n'est pas un lien de réponse. Colle le lien que ton invité t'a renvoyé.");
+      setError("Ce n'est pas une réponse. Il faut le lien ou le code affiché chez ton invité.");
       return;
     }
+    setScanning(false);
     setBusy(true);
     setError(null);
     try {
@@ -93,9 +97,10 @@ export function InviteDialog({
       </header>
       <ol className="steps">
         <li>
-          <h3>Envoie-lui ce lien</h3>
+          <h3>Fais-lui scanner ce code, ou envoie-lui le lien</h3>
           {invitation ? (
             <>
+              <QrCode text={invitation.url} label="QR code de l'invitation" />
               <ShareLink url={invitation.url} title="Invitation Plexus" />
               <p className="note">
                 Il ne sert qu'une fois, jusqu'à {clock.format(invitation.offer.expiresAt)}. Garde
@@ -107,15 +112,29 @@ export function InviteDialog({
           )}
         </li>
         <li>
-          <h3>Ouvre le lien qu'il te renvoie</h3>
+          <h3>Scanne sa réponse, ou ouvre le lien qu'il te renvoie</h3>
+          {canScan() && (
+            <button
+              type="button"
+              className="primary"
+              disabled={!invitation || busy}
+              onClick={() => {
+                setError(null);
+                setScanning(!scanning);
+              }}
+            >
+              {scanning ? "Arrêter la caméra" : "Scanner la réponse"}
+            </button>
+          )}
+          {scanning && <QrScanner onText={(text) => void openAnswer(text)} />}
           <p className="note">
-            Ouvert dans ce navigateur, il vous relie aussitôt. Tu peux aussi le coller ici.
+            Un lien ouvert dans ce navigateur vous relie aussitôt. Tu peux aussi le coller ici.
           </p>
           <form
             className="paste"
             onSubmit={(event) => {
               event.preventDefault();
-              void openAnswer();
+              void openAnswer(pasted);
             }}
           >
             <input

@@ -87,13 +87,18 @@ each one reaches the opposite node through a relay (`relayé`, `via …`).
 
 > The local lobby has no TLS and no credentials: it is meant for local development only.
 
-#### Without a lobby: invite by link
+#### Without a lobby: invite by link or QR code
 
-Add `?lobby=none` (the published demo has no lobby unless `LOBBY_URL` is set). "Inviter par
-lien" makes a one-time link carrying a signed offer; whoever opens it and joins gets an answer link
+Add `?lobby=none` (the published demo has no lobby unless `LOBBY_URL` is set). "Inviter
+quelqu'un" makes a one-time link carrying a signed offer; whoever opens it and joins gets an answer link
 to send back. Opening it in the inviter's browser, in any tab, opens the WebRTC link. The demo
 puts the signal in the URL fragment, in base64url (about 600 characters).
-To try it in one browser, use the link "l'ouvrir dans ce navigateur, comme un autre navigateur":
+
+Face to face, no link needs to be sent: the invitation is also a QR code, which the other phone reads
+with its camera app. It then shows its answer as a QR code, read with "Scanner la réponse" (camera
+access requires HTTPS or `localhost`).
+
+To try it in one browser, use the link "Essayer seul" at the bottom of the dialog:
 it opens the offer under another namespace, and its answer link comes back to yours. Once linked,
 the nodes find the rest of the mesh through route adverts.
 
