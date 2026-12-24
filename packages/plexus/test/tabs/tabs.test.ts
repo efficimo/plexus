@@ -269,10 +269,10 @@ describe("Onglets : un nœud par navigateur", () => {
     const second = await alice.tab();
     const carol = await w.alone("carol");
     const offer = await second.createOffer();
-    const accepted = await carol.acceptSignal(JSON.parse(JSON.stringify(offer.signal)));
+    const accepted = await carol.acceptSignal(offer.signal);
     assert.equal(accepted.kind, "answer");
     if (accepted.kind !== "answer") return;
-    const done = await second.acceptSignal(JSON.parse(JSON.stringify(accepted.signal)));
+    const done = await second.acceptSignal(accepted.signal);
     assert.equal(done.kind === "connected" && done.peer.nodeId, carol.me.nodeId);
     assert.equal((await offer.peer).nodeId, carol.me.nodeId);
     assert.equal((await accepted.peer).nodeId, second.me.nodeId);
@@ -288,10 +288,10 @@ describe("Onglets : un nœud par navigateur", () => {
     await alice.tab();
     const carol = await w.alone("carol");
     const offer = await first.createOffer();
-    const accepted = await carol.acceptSignal(JSON.parse(JSON.stringify(offer.signal)));
+    const accepted = await carol.acceptSignal(offer.signal);
     assert.equal(accepted.kind, "answer");
     if (accepted.kind !== "answer") return;
-    await first.acceptSignal(JSON.parse(JSON.stringify(accepted.signal)));
+    await first.acceptSignal(accepted.signal);
     assert.equal((await offer.peer).nodeId, carol.me.nodeId);
   });
 

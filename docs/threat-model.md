@@ -43,6 +43,11 @@ données.
 - **Signalisation signée et liée au canal.** Les offres et réponses WebRTC sont signées, et la
   signature couvre le SDP, donc l'empreinte DTLS. Un lobby malveillant ne peut pas s'interposer
   entre deux nœuds : il peut seulement empêcher la connexion.
+- **Invitations minimales.** Elles ne portent pas d'identité (`docs/link-join.md`, « Le format
+  minimal ») : le lien s'ouvre d'abord, puis chacun signe l'offre et la réponse qu'il a vues, donc
+  les empreintes DTLS. Rien n'est routé avant, et un intermédiaire ne peut pas relayer l'identité
+  d'un autre. En revanche, l'adresse IP est révélée et le lien ouvert avant `acceptPeer` ; une
+  application doit donc les accepter explicitement (`allowMinimal`).
 - **Liens directs chiffrés** par DTLS (WebRTC).
 - **Messages chiffrés de bout en bout.** Le corps d'un message adressé à un nœud (envoi, requête,
   réponse) est chiffré pour la clé de ce nœud, qu'il y ait des relais ou non : les relais ne

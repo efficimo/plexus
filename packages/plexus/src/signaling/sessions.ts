@@ -1,7 +1,7 @@
 import type { PublicKeyJwk } from "../identity/PlexusIdentity.js";
 import type { PlexusUser } from "../identity/user.js";
-import type { PendingAnswer, PendingOffer } from "../transport/PeerTransport.js";
-import type { SignalCarrier } from "./carrier.js";
+import type { PeerLink, PendingAnswer, PendingOffer } from "../transport/PeerTransport.js";
+import type { AppCarrier, SignalCarrier } from "./carrier.js";
 
 /** Le pair d'une session, vérifié. */
 export interface Remote {
@@ -20,12 +20,23 @@ export interface Session {
   /** Le pair, s'il est connu (une offre au porteur ne le connaît qu'à la réponse : `bind`). */
   remote?: Remote;
   /** Par où viennent et partent les signaux de cette session. */
-  readonly carrier: SignalCarrier;
+  readonly carrier: SignalCarrier | AppCarrier;
   readonly startedAt: number;
   /** Au-delà, la session échoue (`connection timed out`). */
   deadline: number;
   offer?: PendingOffer;
   answer?: PendingAnswer;
+  /** Invitation minimale : le pair ne se présente qu'une fois le lien ouvert. */
+  minimal?: {
+    /** L'offre telle qu'elle a voyagé, une fois faite. */
+    offer?: Uint8Array;
+    /** Ce qui la désigne dans sa réponse (`offerTag`). */
+    tag?: string;
+    /** Une réponse est arrivée : l'offre ne sert qu'une fois. */
+    answered?: boolean;
+  };
+  /** Lien ouvert en quarantaine, le temps des présentations. */
+  link?: PeerLink;
 }
 
 /** Une session dont le pair est connu : elle occupe un emplacement direct. */
@@ -52,7 +63,7 @@ export class Sessions {
     if (session.remote) this.byNode.set(session.remote.nodeId, session as BoundSession);
   }
 
-  /** Rattache une offre au porteur au pair qui y a répondu : elle occupe alors un emplacement. */
+  /** Rattache une session au pair qui vient d'être connu : elle occupe alors un emplacement. */
   bind(session: Session, remote: Remote): BoundSession {
     if (!this.current.has(session) || session.remote) throw new Error("Session already bound");
     if (this.byNode.has(remote.nodeId)) throw new Error(`Already connecting to ${remote.nodeId}`);

@@ -215,8 +215,9 @@ export class SatellitePort implements MeshPort {
     return this.run("createOffer", options ?? {}) as ReturnType<Plexus["createOffer"]>;
   }
 
-  acceptSignal(signal: unknown): ReturnType<Plexus["acceptSignal"]> {
-    return this.run("acceptSignal", { signal }) as ReturnType<Plexus["acceptSignal"]>;
+  acceptSignal(...args: Parameters<Plexus["acceptSignal"]>): ReturnType<Plexus["acceptSignal"]> {
+    const [signal, options] = args;
+    return this.run("acceptSignal", { signal, options }) as ReturnType<Plexus["acceptSignal"]>;
   }
 
   async cancelOffer(sessionId: string): Promise<boolean> {

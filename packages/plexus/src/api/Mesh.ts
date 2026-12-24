@@ -2,7 +2,6 @@ import { Observable, ObservableValue, type SubscriptionInterface } from "@effici
 import { PlexusStateError } from "../errors.js";
 import type { PlexusIdentity } from "../identity/PlexusIdentity.js";
 import type { IdentityStoreMode } from "../identity/stores/detect.js";
-import type { SignalMessage } from "../lobby/Lobby.js";
 import type { ReadonlyObservable, ReadonlyObservableValue } from "../observable.js";
 import { Plexus } from "../Plexus.js";
 import { checkTypeRate, type TypeRate } from "../rate/limits.js";
@@ -15,12 +14,14 @@ import {
   type TabRole,
 } from "../tabs/protocol.js";
 import type {
+  AcceptSignalOptions,
   Capacity,
   CreateOfferOptions,
   DropReason,
   MessageRoute,
   PeerCandidate,
   PlexusEnvelope,
+  SessionSettled,
   Stamps,
 } from "../types.js";
 import {
@@ -59,7 +60,7 @@ import {
 export interface MeshOffer {
   sessionId: string;
   /** À transmettre tel quel à l'autre nœud, qui le passe à `acceptSignal`. */
-  signal: SignalMessage;
+  signal: Uint8Array;
   expiresAt: number;
   peer: Promise<Peer>;
   /** Abandonne l'offre ; faux si elle n'était plus en cours. */
@@ -68,10 +69,18 @@ export interface MeshOffer {
 
 /**
  * Résultat de `Mesh.acceptSignal`. `answer` : la réponse à remettre à l'auteur de l'offre ;
- * `peer` se résout quand il l'aura reçue et que le lien s'ouvre. `connected` : le lien est ouvert.
+ * `peer` se résout quand il l'aura reçue et que le lien s'ouvre. `from` manque pour une offre
+ * minimale, qui n'annonce au plus qu'un `label` non vérifié : `peer` dira qui c'était.
+ * `connected` : le lien est ouvert.
  */
 export type MeshAcceptance =
-  | { kind: "answer"; from: PeerCandidate; signal: SignalMessage; peer: Promise<Peer> }
+  | {
+      kind: "answer";
+      from?: PeerCandidate;
+      label?: string;
+      signal: Uint8Array;
+      peer: Promise<Peer>;
+    }
   | { kind: "connected"; peer: Peer };
 
 type SignalPort = Required<
@@ -518,7 +527,7 @@ export class Mesh {
       sessionId,
       signal,
       expiresAt,
-      peer: this.settlement(port, sessionId).peer,
+      peer: this.settlement(port, sessionId),
       cancel: async () => port.cancelOffer(sessionId),
     };
   }
@@ -526,28 +535,33 @@ export class Mesh {
   /**
    * Un signal remis par l'application : une offre d'un autre nœud (rend la réponse à lui
    * rapporter), ou la réponse à une offre de ce nœud (ouvre le lien). Lève une erreur pour un
-   * signal invalide, expiré, inattendu, ou un pair refusé par `acceptPeer`.
+   * signal invalide, expiré, inattendu, ou un pair refusé par `acceptPeer`. Une offre minimale est
+   * refusée sans `allowMinimal`. Pour montrer qui invite avant d'accepter : `inspectSignal`.
    */
-  async acceptSignal(signal: unknown): Promise<MeshAcceptance> {
+  async acceptSignal(
+    signal: Uint8Array,
+    options: AcceptSignalOptions = {},
+  ): Promise<MeshAcceptance> {
     const port = this.signalPort();
-    // Avant l'appel : le lien peut s'ouvrir avant qu'il ne rende la main.
-    const sessionId = (signal as { sessionId?: unknown } | null)?.sessionId;
-    const settlement = typeof sessionId === "string" ? this.settlement(port, sessionId) : undefined;
+    // Le lien peut s'ouvrir avant que l'appel ne rende la main : rien de ce qui se passe entre-temps
+    // ne doit être perdu.
+    const early: SessionSettled[] = [];
+    const watch = port.onSessionSettled.subscribe((settled) => early.push(settled));
     try {
-      const accepted = await port.acceptSignal(signal);
+      const accepted = await port.acceptSignal(signal, options);
       if (accepted.kind === "connected") {
-        settlement?.dispose();
         return { kind: "connected", peer: this.peerOf(accepted.nodeId) };
       }
+      const { from, label } = accepted;
       return {
         kind: "answer",
-        from: accepted.from,
+        ...(from && { from }),
+        ...(label !== undefined && { label }),
         signal: accepted.signal,
-        peer: (settlement ?? this.settlement(port, accepted.sessionId)).peer,
+        peer: this.settlement(port, accepted.sessionId, early),
       };
-    } catch (error) {
-      settlement?.dispose();
-      throw error;
+    } finally {
+      watch.unsubscribe();
     }
   }
 
@@ -559,14 +573,18 @@ export class Mesh {
     return port as MeshPort & SignalPort;
   }
 
-  /** Le pair au bout de la session, quand son lien s'ouvre ; l'échec, sinon. */
+  /**
+   * Le pair au bout de la session, quand son lien s'ouvre ; l'échec, sinon. `early` : les fins de
+   * session déjà observées.
+   */
   private settlement(
     port: SignalPort,
     sessionId: string,
-  ): { peer: Promise<Peer>; dispose(): void } {
-    let subscription: SubscriptionInterface | undefined;
+    early: readonly SessionSettled[] = [],
+  ): Promise<Peer> {
     const peer = new Promise<Peer>((resolve, reject) => {
-      subscription = port.onSessionSettled.subscribe((settled) => {
+      let subscription: SubscriptionInterface | undefined;
+      const settle = (settled: SessionSettled) => {
         if (settled.sessionId !== sessionId) return;
         subscription?.unsubscribe();
         if (settled.reason === undefined && settled.nodeId !== undefined) {
@@ -574,11 +592,13 @@ export class Mesh {
         } else {
           reject(new PlexusStateError(settled.reason ?? "Session ended"));
         }
-      });
+      };
+      if (early.some(({ sessionId: ended }) => ended === sessionId)) early.forEach(settle);
+      else subscription = port.onSessionSettled.subscribe(settle);
     });
     // Une offre annulée sans que personne n'attende `peer` ne doit pas lever d'alerte.
     peer.catch(() => {});
-    return { peer, dispose: () => subscription?.unsubscribe() };
+    return peer;
   }
 
   private peerOf(nodeId: string): Peer {
