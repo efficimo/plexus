@@ -5,12 +5,12 @@ import type { AddressedSignal, Lobby } from "../lobby/Lobby.js";
 import type { ReadonlyObservable } from "../observable.js";
 
 /**
- * Ce qui achemine les signaux (offre, réponse, refus) d'un nœud à l'autre : le lobby, le
- * maillage, ou l'application. Les signaux sont signés : un porteur n'est pas de confiance, il
+ * Ce qui achemine les signaux (offre, réponse, refus) d'un nœud à l'autre : le lobby ou le
+ * maillage. L'application a le sien (`AppCarrier`), aux formats différents. Les signaux sont signés : un porteur n'est pas de confiance, il
  * peut seulement se taire. Une session répond toujours par le porteur qui lui a apporté l'offre.
  */
 export interface SignalCarrier {
-  readonly name: "lobby" | "mesh" | "app";
+  readonly name: "lobby" | "mesh";
   send(message: AddressedSignal): Promise<void>;
   /** Signaux reçus, non vérifiés : `Plexus` les valide et les authentifie. */
   readonly incoming: ReadonlyObservable<unknown>;
@@ -64,16 +64,14 @@ export class MeshCarrier implements SignalCarrier {
 }
 
 /**
- * L'application comme porteur, pour une seule offre reçue (`Plexus.acceptSignal`) : elle remet
- * l'offre, et reçoit en retour la réponse à acheminer, ou l'échec.
+ * L'application comme porteur, pour une seule offre : elle la remet (`Plexus.acceptSignal`) et
+ * reçoit en retour la réponse à acheminer, déjà encodée, ou l'échec.
  */
-export class AppCarrier implements SignalCarrier {
+export class AppCarrier {
   readonly name = "app";
-  /** L'application remet ses signaux par `acceptSignal` : rien n'arrive par ici. */
-  readonly incoming: ReadonlyObservable<unknown> = new Observable<unknown>();
   /** La réponse à remettre à l'auteur de l'offre. */
-  readonly reply: Promise<AddressedSignal>;
-  private resolve!: (message: AddressedSignal) => void;
+  readonly reply: Promise<Uint8Array>;
+  private resolve!: (signal: Uint8Array) => void;
   private reject!: (error: Error) => void;
 
   constructor() {
@@ -85,12 +83,11 @@ export class AppCarrier implements SignalCarrier {
     this.reply.catch(() => {});
   }
 
-  async send(message: AddressedSignal): Promise<void> {
-    if (message.kind === "answer") this.resolve(message);
-    else this.reject(new Error("Offer refused"));
+  answer(signal: Uint8Array): void {
+    this.resolve(signal);
   }
 
-  /** La session a pris fin : sans réponse envoyée, `reply` échoue avec cette raison. */
+  /** La session a pris fin : sans réponse, `reply` échoue avec cette raison. */
   close(reason: string): void {
     this.reject(new Error(reason));
   }

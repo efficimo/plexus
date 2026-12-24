@@ -87,6 +87,8 @@ export type {
   TypeRate,
 } from "./rate/limits.js";
 export { RATE_PRESETS } from "./rate/limits.js";
+export type { SignalFormat, SignalInfo } from "./signaling/invitation.js";
+export { inspectSignal, MAX_LABEL_BYTES, MAX_MINIMAL_BYTES } from "./signaling/invitation.js";
 export type { TabChannel, TabEnvironment } from "./tabs/environment.js";
 export { browserTabs, MemoryTabs } from "./tabs/environment.js";
 export type { TabRole } from "./tabs/protocol.js";
@@ -101,6 +103,7 @@ export type { WebRtcTransportOptions } from "./transport/WebRtcTransport.js";
 export { WebRtcTransport } from "./transport/WebRtcTransport.js";
 export type {
   AcceptedSignal,
+  AcceptSignalOptions,
   Capacity,
   CreatedOffer,
   CreateOfferOptions,

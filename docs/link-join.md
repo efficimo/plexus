@@ -1,6 +1,7 @@
 # Se connecter par lien, sans lobby
 
-> Conception, rien n'est implémenté. Voir aussi le [modèle de menace](./threat-model.md) et la
+> Conception implémentée (sessions et porteurs, maillage, application, démo, formats des
+> invitations). Les premières sections décrivent l'état d'avant. Voir aussi le [modèle de menace](./threat-model.md) et la
 > [limite de débit](./rate-limit.md) (inconnus, `strangerMs`).
 
 ## Le problème
@@ -136,8 +137,8 @@ paramètres WebRTC, l'identité, l'échéance), et vérifie celui qu'on lui rend
 hors de Plexus** : comment le signal voyage (URL, code à copier, QR code, messagerie), comment il
 est encodé ou compressé, et qui le génère (l'application elle-même ou un outil externe).
 
-- **Le signal est un objet JSON** : `JSON.stringify` suffit à le transporter. Plexus le reçoit en
-  `unknown` et le valide par son schéma, comme ce qui vient du lobby.
+- **Le signal est une suite d'octets** (`Uint8Array`), compacte : voir [Les formats](#8-les-formats).
+  C'était d'abord un objet JSON, trop long pour un QR code.
 - Plexus fait de l'ICE « vanilla » : il attend la fin de la collecte des candidats et produit
   **un seul SDP**, complet. Un seul objet suffit donc dans chaque sens.
 - Il n'y a pas de refus à transporter : un refus fait échouer l'opération localement.
@@ -147,16 +148,14 @@ est encodé ou compressé, et qui le génère (l'application elle-même ou un ou
 Rien de ce qui suit n'est à faire dans Plexus ; ce sont des pistes pour une application ou un
 outil externe.
 
-- **Une URL** : le signal compressé (`CompressionStream("deflate-raw")`) et encodé en base64url,
-  dans le fragment (`#…`), que le navigateur n'envoie pas au serveur qui sert la page. Préfixer
-  d'une version permet de changer d'encodage sans casser les anciens liens. La démo fera ainsi.
+- **Une URL** : le signal en base64url, dans le fragment (`#…`), que le navigateur n'envoie pas au
+  serveur qui sert la page. La démo fait ainsi.
 - **Un QR code** : face à face, deux téléphones se relient sans aucun serveur. L'un affiche
-  l'offre, l'autre la scanne et affiche sa réponse, que le premier scanne à son tour. Le signal
-  complet pèse quelques kilo-octets (à mesurer), trop pour un QR code (2 953 octets au plus). Un
-  encodage compact y tiendrait. Il ne garderait du SDP que `ice-ufrag`, `ice-pwd`, l'empreinte
-  DTLS (32 octets) et deux ou trois candidats, le reste se reconstruisant, car Plexus ouvre
-  toujours un seul DataChannel de la même façon. Il passerait aussi les clés publiques en binaire
-  plutôt qu'en JWK. Au-delà, un QR code animé (plusieurs images à la suite) porte plus.
+  l'offre, l'autre la scanne et affiche sa réponse, que le premier scanne à son tour. Une offre
+  signée (420 à 450 octets) y tient sans peine, une offre minimale dans un tout petit. La démo fait ainsi, avec le format
+  signé.
+- **Un tag NFC** : une offre minimale (100 octets au plus) tient, avec son enveloppe NDEF, dans un
+  tag de 128 octets utiles. En URL, elle ferait environ 134 caractères : trop pour ce tag.
 
 ## 4. Les sources de candidats
 
@@ -234,7 +233,7 @@ const bob = await offer.peer; // Peer, une fois la réponse appliquée
 offer.cancel();
 
 // Bob, et Alice quand la réponse lui revient : le même appel
-const received = await mesh.acceptSignal(signal); // `unknown`, validé par Plexus
+const received = await mesh.acceptSignal(signal); // des octets, vérifiés par Plexus
 if (received.kind === "answer") {
   received.from; // qui invite (profil signé, userId), à montrer avant de répondre
   share(received.signal); // la réponse, à renvoyer
@@ -265,6 +264,100 @@ const peer = await received.peer;
   n'existent pas : ni `announce`, ni `discover` du lobby, ni `pollSignals`.
 - Un nœud sans lobby ni lien est seul : `peers` reste vide jusqu'à ce qu'il ouvre un lien, ou
   qu'on ouvre le sien.
+
+## 8. Les formats
+
+Un SDP pèse quelques centaines d'octets, et l'identité signée en JSON plus de mille. Presque tout y
+est constant ou redondant. Une invitation voyage donc en binaire, dans l'un de deux formats :
+
+| Format            | Taille             | Identité de l'émetteur                | Pour                            |
+| ----------------- | ------------------ | ------------------------------------- | ------------------------------- |
+| `signed` (défaut) | 420 à 450 octets   | dans l'invitation, signée             | lien, QR code, messagerie       |
+| `minimal`         | 100 octets au plus | vérifiée sur le lien, à son ouverture | petit tag NFC, son, face à face |
+
+```ts
+await mesh.createOffer(); // signed
+await mesh.createOffer({ format: "minimal", label: "Zoé" });
+
+await inspectSignal(signal); // qui invite, ou le `label`, avant d'accepter quoi que ce soit
+await mesh.acceptSignal(signal); // refuse une offre minimale
+await mesh.acceptSignal(signal, { allowMinimal: true });
+```
+
+Le format se choisit **par invitation**. Le lobby et le maillage gardent leur `SignalMessage` en
+JSON : la taille n'y compte pas, et les nœuds déjà publiés le lisent. Un objet JSON n'est plus
+accepté par `acceptSignal` : une invitation ne vit que quelques minutes, il n'y a rien à migrer.
+
+### La description WebRTC
+
+Plexus ouvre toujours un seul DataChannel, de la même façon. Du SDP, on ne garde que :
+
+| Champ                             | Octets                                                |
+| --------------------------------- | ----------------------------------------------------- |
+| Rôle DTLS, nombre d'adresses      | 1                                                     |
+| Taille maximale de message (log2) | 1                                                     |
+| Empreinte DTLS (SHA-256)          | 32                                                    |
+| `ice-ufrag` et `ice-pwd`          | 23 (Chrome), 22 (Firefox)                             |
+| Chaque adresse                    | 7 en IPv4, 19 en IPv6 ou en nom mDNS (`<uuid>.local`) |
+
+L'autre côté reconstruit un SDP complet. **Rien n'est imposé au navigateur** : chacun garde les
+identifiants ICE qu'il a tirés, seule la description _distante_ est reconstruite, ce que WebRTC
+prévoit. Au plus 8 adresses : la meilleure de chaque type (locale, publique, relais), puis les
+autres. L'adresse locale derrière une adresse publique (`raddr`) n'est pas transmise. Un SDP qui
+sort de ce cadre voyage en texte ; il peut alors dépasser les tailles annoncées.
+
+### Le format signé
+
+Version et nature (1), `sessionId` (16), `instanceId` (16), échéance (6), indicateur (1), clé du nœud
+(33), clé de l'utilisateur si elle diffère (33), certificat (6 + 64), profil (6 + 64, et ses
+métadonnées en JSON), description, signature (64).
+
+- Les clés sont des points compressés ; `nodeId` et `userId` s'en recalculent.
+- La signature couvre les octets transmis, et non plus le texte du SDP.
+- Dans une réponse, le destinataire est **signé sans être écrit** : détournée vers un autre nœud,
+  elle y est invalide.
+
+### Le format minimal
+
+Offre : version et nature (1), `label` (1 + 20 au plus), description. Réponse : version et nature (1),
+début de l'empreinte SHA-256 de l'offre (4), description.
+
+- **100 octets au plus**, `label` compris. Les adresses remplissent la place qui reste, la première
+  passant toujours. Avec un nom mDNS et un `label` de 20 octets, il n'y a plus de place pour
+  l'adresse publique : l'offre ne vaut alors que sur un même réseau local.
+- **`label`** : 20 octets UTF-8 au plus, soit 20 lettres sans accent, ou 5 emojis simples. Il sert à
+  demander « Connexion avec Zoé ? ». Rien ne le prouve : l'interface doit le présenter comme tel.
+- **Pas d'échéance écrite** : l'auteur de l'offre la ferme de son côté.
+
+### Les présentations
+
+Un lien ouvert par une invitation minimale est **en quarantaine** : rien n'y est routé ni remis à
+l'application avant que chacun ait reconnu l'autre.
+
+```text
+Alice                                   Bob
+  | -- identity (signée) ----------------> |
+  | <---------------- identity (signée) -- |
+  |     acceptPeer          acceptPeer     |
+  | -- ready ----------------------------> |
+  | <---------------------------- ready -- |
+  |        le lien entre dans le maillage  |
+```
+
+- Chacun signe **l'offre et la réponse telles qu'il les a vues**, et son rôle. Elles contiennent les
+  deux empreintes DTLS : un intermédiaire qui a mis la sienne ne peut pas faire suivre l'identité
+  d'un autre.
+- `ready` part après `acceptPeer` : si l'un refuse, le lien se ferme et aucun des deux n'est relié.
+- Une trame inattendue, trop longue ou absente après `connectTimeoutMs` ferme le lien.
+
+### Ce que le format minimal ne donne pas
+
+- **Savoir qui invite avant d'ouvrir le lien.** L'adresse IP est révélée à un inconnu, et
+  `acceptPeer` n'intervient qu'ensuite. D'où `allowMinimal`, à demander explicitement : sans lui,
+  une application qui croit ne lire que des offres signées pourrait être trompée.
+- **La protection contre un canal malveillant.** Qui peut remplacer l'invitation peut inviter à la
+  place d'Alice, sous sa propre identité. C'est vrai aussi du format signé, mais l'identité s'y voit
+  avant. Le format minimal convient quand le canal lui-même fait foi : on voit la personne.
 
 ## Onglets
 
@@ -317,8 +410,8 @@ mais il faut le mesurer entre deux réseaux réels. Si cela échoue trop, il fau
   un lobby, et le lobby existe déjà.
 - **Pas de retour automatique après un redémarrage sans lobby** (voir
   [Après un redémarrage](#6-après-un-redémarrage)).
-- **Pas d'encodage** : URL, compression, QR code restent à l'application ou à un outil externe
-  (voir [Pour référence](#pour-référence--ce-que-lapplication-peut-en-faire)).
+- **Pas de support** : URL, QR code, tag NFC ou son restent à l'application (voir
+  [Pour référence](#pour-référence--ce-que-lapplication-peut-en-faire)).
 
 ## Découpage proposé
 
@@ -340,3 +433,6 @@ mais il faut le mesurer entre deux réseaux réels. Si cela échoue trop, il fau
    - Bouton « Inviter par lien » ; l'encodage en URL est celui de la démo, pas de Plexus.
    - Ouverture du signal du fragment au chargement de la page.
    - `LOBBY_URL` facultative.
+5. **Formats des invitations** (section 8).
+   - Description réduite, format signé en binaire, puis format minimal et présentations.
+   - Tests sur un vrai WebRTC (`node-datachannel`), dont un intermédiaire qui relaie les trames.

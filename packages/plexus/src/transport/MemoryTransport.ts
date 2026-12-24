@@ -8,7 +8,7 @@ class MemoryLink implements PeerLink {
   peer?: MemoryLink;
   private closed = false;
 
-  constructor(readonly remoteId: string) {}
+  constructor(readonly remoteId: string | undefined) {}
 
   send(data: string): void {
     if (this.closed) throw new Error(`Link to ${this.remoteId} is closed`);
@@ -55,7 +55,8 @@ export class MemoryTransport implements PeerTransport {
       sdp: token,
       complete: async (answerSdp, remoteId) => {
         const session = this.network.sessions.get(answerSdp);
-        if (answerSdp !== token || !session?.answererLink || session.answerer !== remoteId) {
+        const expected = remoteId === undefined || session?.answerer === remoteId;
+        if (answerSdp !== token || !session?.answererLink || !expected) {
           throw new Error("Unknown memory session");
         }
         this.network.sessions.delete(token);
@@ -73,10 +74,11 @@ export class MemoryTransport implements PeerTransport {
     };
   }
 
-  async acceptOffer(remoteId: string, offerSdp: string): Promise<PendingAnswer> {
+  async acceptOffer(remoteId: string | undefined, offerSdp: string): Promise<PendingAnswer> {
     const session = this.network.sessions.get(offerSdp);
     const answerer = session?.answerer ?? this.localId;
-    if (!session || session.offerer !== remoteId || answerer !== this.localId) {
+    const expected = remoteId === undefined || session?.offerer === remoteId;
+    if (!session || !expected || answerer !== this.localId) {
       throw new Error("Unknown memory session");
     }
     session.answerer = answerer;

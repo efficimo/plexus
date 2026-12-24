@@ -1,5 +1,5 @@
 import { useObservableValue } from "@efficimo/constellation";
-import { type Mesh, type Peer, Plexus } from "@efficimo/plexus";
+import { inspectSignal, type Mesh, type Peer, Plexus } from "@efficimo/plexus";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Backstage } from "./Backstage.js";
 import { ChatDock } from "./ChatDock.js";
@@ -23,6 +23,7 @@ import {
   signalLink,
 } from "./link.js";
 import { People } from "./People.js";
+import { QrCode } from "./QrCode.js";
 import { ShareLink } from "./ShareLink.js";
 import { SkyMap } from "./SkyMap.js";
 import { type EnterOptions, Welcome } from "./Welcome.js";
@@ -34,6 +35,21 @@ const peerName = (peer: Peer) => {
 
 const nodeName = (metadata: Record<string, unknown>) =>
   typeof metadata.name === "string" && metadata.name ? metadata.name : "ce contact";
+
+/** Une réponse signée ne dit pas à qui elle s'adresse : seule l'erreur de Plexus le révèle. */
+function misplacedAnswer(err: Error): Error {
+  if (/not addressed/i.test(err.message)) {
+    return new Error(
+      "C'est ta propre réponse : c'est à la personne qui t'a invité de l'ouvrir. Si vous êtes déjà reliés, il n'y a plus rien à faire.",
+    );
+  }
+  if (/unauthenticated/i.test(err.message)) {
+    return new Error(
+      "Ce lien de réponse doit s'ouvrir dans le navigateur qui a créé l'invitation. Si c'est bien celui-ci, le lien est abîmé : demande-le à nouveau.",
+    );
+  }
+  return err;
+}
 
 /** La réponse à une invitation, à renvoyer à qui l'a envoyée. */
 interface Answer {
@@ -50,7 +66,7 @@ export default function App() {
   const [inviteCode, setInviteCode] = useState<string | null>(null);
   const [pendingSignal] = useState(signalFromUrl);
   const [deviceInvite] = useState(inviteFromUrl);
-  /** Qui invite, d'après l'offre du lien : vérifié seulement à l'acceptation. */
+  /** Qui invite, d'après l'offre signée du lien. */
   const [inviter, setInviter] = useState<string | null>(null);
   const [answer, setAnswer] = useState<Answer | null>(null);
   const entering = useRef(false);
@@ -62,13 +78,16 @@ export default function App() {
 
   useEffect(() => {
     if (pendingSignal?.kind !== "offer") return;
-    decodeSignal(pendingSignal.encoded).then(
-      (signal) => {
-        const name = (signal as { fromUser?: { profile?: { metadata?: { name?: unknown } } } })
-          .fromUser?.profile?.metadata?.name;
-        setInviter(typeof name === "string" && name ? name : null);
-      },
-      () => setError("Ce lien d'invitation est abîmé. Demande à ton contact de le renvoyer."),
+    (async () => {
+      const info = await inspectSignal(decodeSignal(pendingSignal.encoded));
+      const name = info.kind === "offer" && info.format === "signed" && info.from.metadata.name;
+      setInviter(typeof name === "string" && name ? name : null);
+    })().catch((err: Error) =>
+      setError(
+        /expired/i.test(err.message)
+          ? errorText(err.message)
+          : "Ce lien d'invitation est abîmé. Demande à ton contact de le renvoyer.",
+      ),
     );
   }, [pendingSignal]);
 
@@ -89,39 +108,34 @@ export default function App() {
   /** Une offre reçue : on y répond. La réponse à une de nos offres : le lien s'ouvre. */
   const acceptLink = useCallback(
     async (m: Mesh, kind: LinkKind, encoded: string) => {
-      const signal = await decodeSignal(encoded);
-      const { from, to: addressee } = signal as { from?: unknown; to?: unknown };
-      // Un lien qui ne s'adresse pas à ce nœud : dire lequel, plutôt que l'erreur brute.
-      // L'autre bout du lien : l'émetteur, ou le destinataire si c'est notre propre lien.
-      const other = from === m.me.nodeId ? addressee : from;
-      const known = typeof other === "string" ? m.port.nodes.getValue()[other] : undefined;
-      if (known?.state === "connected") {
-        report(`Tu es déjà relié à ${nodeName(known.metadata)}.`);
-        return;
+      const signal = decodeSignal(encoded);
+      const info = await inspectSignal(signal);
+      if (info.kind === "offer" && info.format === "signed") {
+        // Un lien rouvert au mauvais endroit : dire lequel, plutôt que l'erreur brute.
+        const known = m.port.nodes.getValue()[info.from.nodeId];
+        if (known?.state === "connected") {
+          report(`Tu es déjà relié à ${nodeName(known.metadata)}.`);
+          return;
+        }
+        if (info.from.nodeId === m.me.nodeId) {
+          throw new Error(
+            "C'est ton propre lien d'invitation : envoie-le à la personne que tu invites. Les onglets et les fenêtres privées d'un même navigateur partagent ton identité : pour jouer deux personnes, utilise un autre navigateur, ou « Essayer seul » dans la fenêtre d'invitation.",
+          );
+        }
       }
-      if (from === m.me.nodeId) {
-        throw new Error(
-          kind === "offer"
-            ? "C'est ton propre lien d'invitation : envoie-le à la personne que tu invites. Les onglets et les fenêtres privées d'un même navigateur partagent ton identité : pour jouer deux personnes, utilise un autre navigateur, ou « Essayer seul » dans la fenêtre d'invitation."
-            : "C'est ta propre réponse : c'est à la personne qui t'a invité de l'ouvrir. Renvoie-lui ce lien.",
-        );
-      }
-      if (kind === "answer" && addressee !== m.me.nodeId) {
-        throw new Error(
-          "Ce lien de réponse doit s'ouvrir dans le navigateur qui a créé l'invitation.",
-        );
-      }
-      const accepted = await m.acceptSignal(signal);
+      const accepted = await m.acceptSignal(signal).catch((err: Error) => {
+        throw info.kind === "answer" ? misplacedAnswer(err) : err;
+      });
       if (accepted.kind === "connected") {
         report(`Relié à ${peerName(accepted.peer)}.`);
         return;
       }
       if (kind !== "offer") throw new Error("Ce lien n'est pas une invitation.");
       const to =
-        typeof accepted.from.metadata.name === "string" && accepted.from.metadata.name
+        typeof accepted.from?.metadata.name === "string" && accepted.from.metadata.name
           ? accepted.from.metadata.name
           : "ton contact";
-      const url = signalLink("answer", await encodeSignal(accepted.signal), { ns: backFromUrl() });
+      const url = signalLink("answer", encodeSignal(accepted.signal), { ns: backFromUrl() });
       setAnswer({ url, to, linked: false });
       accepted.peer.then(
         () => setAnswer((current) => current && { ...current, linked: true }),
@@ -275,9 +289,12 @@ function Shell({
             </p>
           ) : (
             <>
-              <h2>Dernière étape : renvoie ce lien à {answer.to}</h2>
+              <h2>Dernière étape : montre ce code à {answer.to}, ou renvoie-lui le lien</h2>
+              <QrCode text={answer.url} label="QR code de la réponse" />
               <ShareLink url={answer.url} title="Réponse Plexus" />
-              <p className="note">Le lien s'ouvrira dès que {answer.to} l'aura ouvert.</p>
+              <p className="note">
+                Vous serez reliés dès que {answer.to} aura scanné le code ou ouvert le lien.
+              </p>
             </>
           )}
         </section>

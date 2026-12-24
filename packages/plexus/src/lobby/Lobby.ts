@@ -8,8 +8,8 @@ export type PresenceEntry = z.infer<typeof PresenceEntrySchema>;
 /** Message de signalisation WebRTC adressé d'un nœud à un autre (voir `SignalMessageSchema`). */
 export type SignalMessage = z.infer<typeof SignalMessageSchema>;
 
-/** Un signal qui désigne son destinataire : le seul que portent le lobby et le maillage. */
-export type AddressedSignal = SignalMessage & { to: string };
+/** Synonyme de `SignalMessage`, qui désigne toujours son destinataire. */
+export type AddressedSignal = SignalMessage;
 
 /** Rythme auquel un nœud sollicite son lobby. */
 export interface LobbyIntervals {

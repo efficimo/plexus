@@ -3,6 +3,7 @@ import { after, before, describe, it } from "node:test";
 import { RTCPeerConnection } from "node-datachannel/polyfill";
 import { PlexusIdentity } from "../../src/identity/PlexusIdentity.js";
 import { createPlexusUser } from "../../src/identity/user.js";
+import type { Lobby } from "../../src/lobby/Lobby.js";
 import { MemoryLobby } from "../../src/lobby/MemoryLobby.js";
 import { Plexus } from "../../src/Plexus.js";
 import { WebRtcTransport } from "../../src/transport/WebRtcTransport.js";
@@ -16,12 +17,12 @@ describe("WebRtcTransport (node-datachannel)", () => {
       RTCPeerConnection: RTCPeerConnection as unknown as typeof globalThis.RTCPeerConnection,
       iceGatheringTimeoutMs: 2_000,
     });
-  const create = async (name: string) => {
+  const create = async (name: string, using?: Lobby) => {
     const identity = await PlexusIdentity.generate();
     return new Plexus({
       identity,
       user: await createPlexusUser(identity, identity, { name }),
-      lobby,
+      ...(using && { lobby: using }),
       transport: transport(),
     });
   };
@@ -29,8 +30,8 @@ describe("WebRtcTransport (node-datachannel)", () => {
   let b: Plexus;
 
   before(async () => {
-    a = await create("a");
-    b = await create("b");
+    a = await create("a", lobby);
+    b = await create("b", lobby);
   });
 
   after(async () => {
@@ -51,6 +52,27 @@ describe("WebRtcTransport (node-datachannel)", () => {
     await waitFor(() => received.length === 1);
     assert.deepEqual(received, [{ text: "salut" }]);
   });
+
+  for (const format of ["signed", "minimal"] as const) {
+    it(`une invitation (${format}) ouvre un vrai lien, depuis un SDP reconstruit`, async () => {
+      const [c, d] = await Promise.all([create("c"), create("d")]);
+      try {
+        await Promise.all([c.join(), d.join()]);
+        const offer = await c.createOffer({ format });
+        assert.ok(offer.signal.length <= (format === "minimal" ? 100 : 450));
+        const accepted = await d.acceptSignal(offer.signal, { allowMinimal: true });
+        assert.equal(accepted.kind, "answer");
+        if (accepted.kind !== "answer") return;
+        const done = await c.acceptSignal(accepted.signal);
+        assert.equal(done.kind === "connected" && done.nodeId, d.nodeId);
+        const answer = d.request({ to: c.nodeId, type: "PING", body: null });
+        c.onRequest.subscribe(({ reply }) => reply("pong"));
+        assert.equal(await answer, "pong");
+      } finally {
+        await Promise.all([c.leave(), d.leave()]);
+      }
+    });
+  }
 
   it("une offre faite sans connaître le pair s'ouvre avec celui qui y répond", async () => {
     const offer = await transport().createOffer();

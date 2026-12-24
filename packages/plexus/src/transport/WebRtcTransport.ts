@@ -18,7 +18,7 @@ class WebRtcLink implements PeerLink {
   private closed = false;
 
   constructor(
-    readonly remoteId: string,
+    readonly remoteId: string | undefined,
     private readonly pc: RTCPeerConnection,
     private readonly channel: RTCDataChannel,
   ) {
@@ -31,7 +31,7 @@ class WebRtcLink implements PeerLink {
 
   send(data: string): void {
     if (this.closed || this.channel.readyState !== "open") {
-      throw new Error(`Link to ${this.remoteId} is not open`);
+      throw new Error(`Link to ${this.remoteId ?? "unidentified peer"} is not open`);
     }
     this.channel.send(data);
   }
@@ -82,7 +82,7 @@ export class WebRtcTransport implements PeerTransport {
     }
   }
 
-  async acceptOffer(remoteId: string, offerSdp: string): Promise<PendingAnswer> {
+  async acceptOffer(remoteId: string | undefined, offerSdp: string): Promise<PendingAnswer> {
     const pc = new this.PeerConnection({ iceServers: this.iceServers });
     try {
       const incoming = new Promise<RTCDataChannel>((resolve) => {
