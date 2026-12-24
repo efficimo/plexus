@@ -33,6 +33,24 @@ const peerName = (peer: Peer) => {
   return typeof name === "string" && name ? name : "ton invité";
 };
 
+const nodeName = (metadata: Record<string, unknown>) =>
+  typeof metadata.name === "string" && metadata.name ? metadata.name : "ce contact";
+
+/** Une réponse signée ne dit pas à qui elle s'adresse : seule l'erreur de Plexus le révèle. */
+function misplacedAnswer(err: Error): Error {
+  if (/not addressed/i.test(err.message)) {
+    return new Error(
+      "C'est ta propre réponse : c'est à la personne qui t'a invité de l'ouvrir. Si vous êtes déjà reliés, il n'y a plus rien à faire.",
+    );
+  }
+  if (/unauthenticated/i.test(err.message)) {
+    return new Error(
+      "Ce lien de réponse doit s'ouvrir dans le navigateur qui a créé l'invitation. Si c'est bien celui-ci, le lien est abîmé : demande-le à nouveau.",
+    );
+  }
+  return err;
+}
+
 /** La réponse à une invitation, à renvoyer à qui l'a envoyée. */
 interface Answer {
   url: string;
@@ -90,7 +108,24 @@ export default function App() {
   /** Une offre reçue : on y répond. La réponse à une de nos offres : le lien s'ouvre. */
   const acceptLink = useCallback(
     async (m: Mesh, kind: LinkKind, encoded: string) => {
-      const accepted = await m.acceptSignal(decodeSignal(encoded));
+      const signal = decodeSignal(encoded);
+      const info = await inspectSignal(signal);
+      if (info.kind === "offer" && info.format === "signed") {
+        // Un lien rouvert au mauvais endroit : dire lequel, plutôt que l'erreur brute.
+        const known = m.port.nodes.getValue()[info.from.nodeId];
+        if (known?.state === "connected") {
+          report(`Tu es déjà relié à ${nodeName(known.metadata)}.`);
+          return;
+        }
+        if (info.from.nodeId === m.me.nodeId) {
+          throw new Error(
+            "C'est ton propre lien d'invitation : envoie-le à la personne que tu invites. Les onglets et les fenêtres privées d'un même navigateur partagent ton identité : pour jouer deux personnes, utilise un autre navigateur, ou « Essayer seul » dans la fenêtre d'invitation.",
+          );
+        }
+      }
+      const accepted = await m.acceptSignal(signal).catch((err: Error) => {
+        throw info.kind === "answer" ? misplacedAnswer(err) : err;
+      });
       if (accepted.kind === "connected") {
         report(`Relié à ${peerName(accepted.peer)}.`);
         return;
